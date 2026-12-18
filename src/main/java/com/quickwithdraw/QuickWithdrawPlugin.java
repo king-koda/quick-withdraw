@@ -17,10 +17,7 @@ import net.runelite.api.gameval.ItemID;
 import net.runelite.api.Item;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.GameState;
-import net.runelite.api.Player;
-import net.runelite.api.PlayerComposition;
 import net.runelite.api.events.GameStateChanged;
-import net.runelite.api.kit.KitType;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.events.MenuOptionClicked;
@@ -414,12 +411,15 @@ public class QuickWithdrawPlugin extends Plugin
 
 	private List<Integer> itemsToWithdraw(Item[] equippedGear, Item[] inventoryItems)
 	{
-		final boolean equipped = hasAllGearEquipped(setupGear, equippedGear, itemManager::canonicalize);
+		final boolean equipmentAvailable = !"unavailable".equals(wornSource)
+			|| setupGear.stream().noneMatch(id -> id > 0);
+		final boolean equipped = equipmentAvailable && hasAllGearEquipped(setupGear, equippedGear, itemManager::canonicalize);
 		final Map<Integer, Integer> availableItems = countItemsById(inventoryItems);
 		final Map<Integer, Integer> equippedItemCounts = countItemsById(equippedGear);
 		// Check actual holdings before adding any optimistic clicks.
 		final int missingGearBeforePendingClicks = findNextMissingItemId(setupGear, availableItems, equippedGear, itemManager::canonicalize);
-		final GearPhase gearPhase = gearPhase(equipped, missingGearBeforePendingClicks < 0);
+		final GearPhase gearPhase = chooseGearPhase(equipmentAvailable, equipped,
+			missingGearBeforePendingClicks < 0, withdrawingInventory, equipCooldownEndsAtNanos, System.nanoTime());
 		debugState(equippedGear, inventoryItems, gearPhase.name(), missingGearBeforePendingClicks);
 		if (withdrawingInventory != (gearPhase == GearPhase.INVENTORY))
 		{
@@ -432,7 +432,7 @@ public class QuickWithdrawPlugin extends Plugin
 		}
 		else if (equipCooldownEndsAtNanos == 0)
 		{
-			// The timer is a visual reminder. Only confirmed equipment advances the phase.
+			// With exact equipment data, equipping ends this pause early. Otherwise it is timed.
 			equipCooldownEndsAtNanos = System.nanoTime() + EQUIP_DELAY_NANOS;
 		}
 		reconcilePendingWithdrawals(availableItems, equippedItemCounts);
@@ -607,6 +607,24 @@ public class QuickWithdrawPlugin extends Plugin
 		WITHDRAW, EQUIP, INVENTORY
 	}
 
+	static GearPhase chooseGearPhase(boolean equipmentAvailable, boolean equipped, boolean allGearHeld,
+		boolean withdrawingInventory, long cooldownEndsAt, long now)
+	{
+		if (!equipmentAvailable)
+		{
+			// Match Inventory Setups' timed fallback when the worn container is unavailable.
+			if (withdrawingInventory || cooldownEndsAt != 0 && now - cooldownEndsAt >= 0)
+			{
+				return GearPhase.INVENTORY;
+			}
+			if (cooldownEndsAt != 0)
+			{
+				return GearPhase.EQUIP;
+			}
+		}
+		return gearPhase(equipped, allGearHeld);
+	}
+
 	static GearPhase gearPhase(boolean equipped, boolean allGearHeld)
 	{
 		if (equipped)
@@ -736,28 +754,10 @@ public class QuickWithdrawPlugin extends Plugin
 			wornSource = "cached";
 			return lastWornItems;
 		}
-		// Appearance exposes visible equipment only. Ring and ammo slots remain unknown.
-		wornSource = "appearance (partial)";
-		final Item[] items = new Item[14];
-		final Player player = client.getLocalPlayer();
-		final PlayerComposition composition = player == null ? null : player.getPlayerComposition();
-		if (composition == null || composition.getEquipmentIds() == null)
-		{
-			return items;
-		}
-		final int[] appearance = composition.getEquipmentIds();
-		final KitType[] visible = {KitType.HEAD, KitType.CAPE, KitType.AMULET, KitType.WEAPON,
-			KitType.TORSO, KitType.SHIELD, KitType.LEGS, KitType.HANDS, KitType.BOOTS};
-		final int[] tileSlots = {0, 1, 2, 3, 4, 5, 7, 9, 10};
-		for (int i = 0; i < visible.length; i++)
-		{
-			final int index = visible[i].getIndex();
-			if (index < appearance.length && appearance[index] >= PlayerComposition.ITEM_OFFSET)
-			{
-				items[tileSlots[i]] = new Item(appearance[index] - PlayerComposition.ITEM_OFFSET, 1);
-			}
-		}
-		return items;
+		// Unknown equipment is handled by the timed equip phase. All setup slots,
+		// including ring and ammo, still participate in the withdrawal guide.
+		wornSource = "unavailable";
+		return new Item[14];
 	}
 
 	private void debugState(Item[] equippedGear, Item[] inventoryItems, String phase, int missingGear)
@@ -903,8 +903,9 @@ public class QuickWithdrawPlugin extends Plugin
 			}
 			final int reservedSlots = stackable ? 1 : Math.min(space.freeSlots(),
 				withdrawalQuantity(event.getMenuOption(), widget.getItemQuantity()));
+			final Item[] equippedGear = readEquippedItems();
 			final int observed = countItemsById(inventoryItems).getOrDefault(id, 0)
-				+ countItemsById(readEquippedItems()).getOrDefault(id, 0);
+				+ countItemsById(equippedGear).getOrDefault(id, 0);
 			final PendingWithdrawal click = pendingWithdrawals.get(id);
 			if (click == null)
 			{

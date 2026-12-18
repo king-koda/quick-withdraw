@@ -9,7 +9,7 @@ Quick Withdraw adds clickable tiles to the bank layout for your active **Invento
 3. Open the bank and select your setup in Inventory Setups.
 4. Click the bordered Quick Withdraw tile in the bank using your normal bank withdrawal option.
 
-Quick Withdraw guides you through equipment first. Once the required gear is equipped, it switches to inventory items. If your bag is full, the tile shows **Full** until you make room. The plugin reserves space for pending clicks so you can click ahead without waiting for the bag to update.
+Quick Withdraw guides you through equipment first. Once the required gear is equipped, or the fallback cooldown ends when equipment data is unavailable, it switches to inventory items. If your bag is full, the tile shows **Full** until you make room. The plugin reserves space for pending clicks so you can click ahead without waiting for the bag to update.
 
 ## Tile layouts
 
@@ -37,7 +37,7 @@ Other tiles stay in place as you click. Quick Withdraw restores the original ban
 - A red tile means the exact item could not be found in the bank.
 - Inventory Setups shares item IDs by slot through its plugin API. Saved stack quantities and fuzzy matches are not available to Quick Withdraw, and additional filtered items are not included. Choose the appropriate withdrawal amount for stacks yourself.
 - **Withdraw-X** asks for an amount after the click, so Quick Withdraw cannot reserve that amount in advance.
-- Equipment verification can be limited if RuneLite does not expose the equipment container. The player appearance fallback cannot verify every slot, including ring and ammo.
+- Quick Withdraw checks the equipment container when available. If it is unavailable, the guide uses the equip cooldown before continuing. In that case, it cannot confirm which slots were equipped.
 
 ## Troubleshooting
 

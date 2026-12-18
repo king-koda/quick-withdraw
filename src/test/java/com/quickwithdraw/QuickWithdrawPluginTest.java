@@ -17,6 +17,35 @@ public class QuickWithdrawPluginTest
 
 
 
+
+	@Test
+	public void unavailableEquipmentUsesTimedFallback()
+	{
+		assertEquals(QuickWithdrawPlugin.GearPhase.WITHDRAW,
+			QuickWithdrawPlugin.chooseGearPhase(false, false, false, false, 0, 100));
+		assertEquals(QuickWithdrawPlugin.GearPhase.EQUIP,
+			QuickWithdrawPlugin.chooseGearPhase(false, false, true, false, 0, 100));
+		assertEquals(QuickWithdrawPlugin.GearPhase.EQUIP,
+			QuickWithdrawPlugin.chooseGearPhase(false, false, false, false, 200, 100));
+		assertEquals(QuickWithdrawPlugin.GearPhase.INVENTORY,
+			QuickWithdrawPlugin.chooseGearPhase(false, false, false, false, 200, 201));
+		assertEquals(QuickWithdrawPlugin.GearPhase.INVENTORY,
+			QuickWithdrawPlugin.chooseGearPhase(false, false, false, true, 0, 201));
+	}
+
+	@Test
+	public void ringAndAmmoSlotsAreVerifiedWhenEquipmentIsAvailable()
+	{
+		List<Integer> gear = new java.util.ArrayList<>(java.util.Collections.nCopies(14, -1));
+			gear.set(12, 10);
+			gear.set(13, 20);
+			Item[] equipped = new Item[14];
+			assertFalse(QuickWithdrawPlugin.hasAllGearEquipped(gear, equipped, id -> id));
+			equipped[12] = new Item(10, 1);
+			equipped[13] = new Item(20, 1);
+			assertTrue(QuickWithdrawPlugin.hasAllGearEquipped(gear, equipped, id -> id));
+	}
+
 	@Test
 	public void bankSideBlankObjectsDoNotOccupyInventorySlots()
 	{
