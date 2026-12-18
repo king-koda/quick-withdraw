@@ -7,34 +7,14 @@ import net.runelite.client.config.ConfigItem;
 @ConfigGroup("quickwithdraw")
 public interface QuickWithdrawConfig extends Config
 {
-	enum Layout
-	{
-		SINGLE("Single tile"),
-		ZIGZAG_VERTICAL("Zigzag vertical"),
-		ZIGZAG_HORIZONTAL("Zigzag horizontal");
-
-		private final String label;
-
-		Layout(String label)
-		{
-			this.label = label;
-		}
-
-		@Override
-		public String toString()
-		{
-			return label;
-		}
-	}
-
 	@ConfigItem(
-		keyName = "layout",
-		name = "Tile layout",
-		description = "Choose one tile or four tiles in a vertical or horizontal zigzag."
+		keyName = "fuzzyMatching",
+		name = "Allow variations of items",
+		description = "If the exact item is unavailable, withdraw a variant of that item instead, such as a different potion dose. Exact matches are always preferred."
 	)
-	default Layout layout()
+	default boolean fuzzyMatching()
 	{
-		return Layout.SINGLE;
+		return true;
 	}
 
 	@ConfigItem(

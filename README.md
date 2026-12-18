@@ -1,6 +1,6 @@
 # Quick Withdraw
 
-Quick Withdraw adds clickable tiles to the bank layout for your active **Inventory Setups** setup. It guides you through withdrawing equipment and inventory items while you stay in the bank. It uses the existing setup and has no separate sidebar or setup editor.
+Quick Withdraw adds a clickable tile to the bank layout for your active **Inventory Setups** setup. It guides you through withdrawing equipment and inventory items while you stay in the bank. It uses the existing setup and has no separate sidebar or setup editor.
 
 ## Getting started
 
@@ -9,35 +9,14 @@ Quick Withdraw adds clickable tiles to the bank layout for your active **Invento
 3. Open the bank and select your setup in Inventory Setups.
 4. Click the bordered Quick Withdraw tile in the bank using your normal bank withdrawal option.
 
-Quick Withdraw guides you through equipment first. Once the required gear is equipped, or the fallback cooldown ends when equipment data is unavailable, it switches to inventory items. If your bag is full, the tile shows **Full** until you make room. The plugin reserves space for pending clicks so you can click ahead without waiting for the bag to update.
-
-## Tile layouts
-
-In **Quick Withdraw → Tile layout**, choose one of the following.
-
-- **Single tile** (default) shows one item at a time.
-- **Zigzag vertical** shows up to four items, ordered down then across.
-
-  ```text
-  1 3
-  2 4
-  ```
-
-- **Zigzag horizontal** shows up to four items, ordered across then down.
-
-  ```text
-  1 2
-  3 4
-  ```
-
-Other tiles stay in place as you click. Quick Withdraw restores the original bank layout when the guide finishes or closes. Your saved setup is unchanged.
+Quick Withdraw guides you through equipment first. Once the required gear is confirmed equipped, it switches to inventory items. The countdown is a reminder and never confirms equipment on its own. If your bag is full, the tile shows **Full** until you make room. The plugin reserves space for pending clicks so you can click ahead without waiting for the bag to update.
 
 ## Things to know
 
 - A red tile means the exact item could not be found in the bank.
 - Inventory Setups shares item IDs by slot through its plugin API. Saved stack quantities and fuzzy matches are not available to Quick Withdraw, and additional filtered items are not included. Choose the appropriate withdrawal amount for stacks yourself.
 - **Withdraw-X** asks for an amount after the click, so Quick Withdraw cannot reserve that amount in advance.
-- Quick Withdraw checks the equipment container when available. If it is unavailable, the guide uses the equip cooldown before continuing. In that case, it cannot confirm which slots were equipped.
+- Quick Withdraw checks the equipment container or the latest equipment update. If neither is available, it waits for equipment data rather than advancing. Reopen the equipment tab and bank if the tile shows No data.
 
 ## Troubleshooting
 
@@ -48,3 +27,9 @@ For a persistent issue, enable **Quick Withdraw → Enable debug logging**, repr
 ## Local development
 
 With Java 11, run `./gradlew test` for the tests or `./gradlew runClient` to launch the development client. Enable Inventory Setups in that client to test the integration.
+
+## Alternative items
+
+**Allow alternative items** is enabled by default for new configurations. Quick Withdraw prefers the exact item after RuneLite canonicalization. If unavailable, it tries RuneLite item variations, then a unique exact-name match. The tile labels alternatives so you can inspect them before clicking.
+
+Variations can have different doses or charges. Disable alternatives if your setup requires exact items. Existing configurations retain their saved setting. Name matches are skipped when multiple distinct available IDs share that name.
