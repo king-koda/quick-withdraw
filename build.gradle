@@ -1,0 +1,37 @@
+plugins {
+    id 'java'
+}
+
+repositories {
+    maven { url = 'https://repo.runelite.net' }
+    mavenCentral()
+}
+
+dependencies {
+    compileOnly group: 'net.runelite', name: 'client', version: 'latest.release'
+    testImplementation group: 'net.runelite', name: 'client', version: 'latest.release'
+    testImplementation group: 'junit', name: 'junit', version: '4.13.2'
+}
+
+group = 'com.quickwithdraw'
+version = '1.0.0'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_11
+    targetCompatibility = JavaVersion.VERSION_11
+}
+
+tasks.withType(JavaCompile) {
+    options.encoding = 'UTF-8'
+}
+
+tasks.register('run', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.quickwithdraw.QuickWithdrawPluginLauncher'
+    enableAssertions = true
+    args '--developer-mode'
+}
+
+tasks.register('runClient') {
+    dependsOn tasks.named('run')
+}
