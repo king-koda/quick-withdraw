@@ -2,6 +2,11 @@
 
 Quick Withdraw adds a clickable tile to the bank layout for your active **Inventory Setups** setup. It guides you through withdrawing equipment and inventory items while you stay in the bank. It uses the existing setup and has no separate sidebar or setup editor.
 
+# Example Usage
+
+<img width="1070" height="668" alt="Dec-19-2026 02-47-34" src="https://github.com/user-attachments/assets/fdbffdb6-f1e1-4cae-a834-a61cb2fc2329" />
+<img width="1070" height="668" alt="Dec-19-2026 02-47-11" src="https://github.com/user-attachments/assets/4714daf5-7bef-4c19-a82a-f655a17e7ae4" />
+
 ## Getting started
 
 1. Enable **Inventory Setups**, **Bank Tags**, and **Quick Withdraw** in RuneLite.
