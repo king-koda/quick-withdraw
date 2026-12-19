@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.function.IntUnaryOperator;
 import java.util.stream.Collectors;
 import javax.inject.Inject;
@@ -43,12 +42,8 @@ import org.slf4j.LoggerFactory;
 /** A temporary bank layout cell backed by RuneLite's normal withdraw menu. */
 class QuickWithdrawOverlay extends Overlay
 {
-	private static final int UNKNOWN_AMOUNT_RETRY_TICKS = 5;
+	private final QuickWithdrawState state = new QuickWithdrawState();
 
-	private enum Phase
-	{
-		GEAR, EQUIP_COOLDOWN, INVENTORY
-	}
 
 	private final Client client;
 	private final ClientThread clientThread;
@@ -67,14 +62,8 @@ class QuickWithdrawOverlay extends Overlay
 	private int displayedRequestedId = -1;
 	private int unequippedGearId = -1;
 	private int itemQuantityNeeded;
-	private int withdrawXLockedUntilTick;
-	private boolean blockClicksUntilTileUpdates;
 	private int displayedItemBankQuantity;
 	private int displayedBankItemId;
-	private final Set<Integer> bankItemIdsWithWithdrawAllClicks = new HashSet<>();
-	private Phase currentWithdrawalPhase = Phase.GEAR;
-	private long equipCooldownEndsAtNanos;
-	private final Map<Integer, ExpectedWithdrawal> pendingWithdrawals = new LinkedHashMap<>();
 	private boolean isMismatchedPotionDosage;
 	private boolean isDisplayingDifferentDose;
 	private String blockedReason = "";
@@ -128,11 +117,9 @@ class QuickWithdrawOverlay extends Overlay
 		final int previousItemId = displayedItemId;
 		final int previousItemQuantityNeeded = itemQuantityNeeded;
 		findNextItem();
-		if (displayedItemId != previousItemId || itemQuantityNeeded < previousItemQuantityNeeded || client.getTickCount() >= withdrawXLockedUntilTick)
-		{
-			withdrawXLockedUntilTick = 0;
-		}
-		if (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN)
+		state.updateWithdrawalLock(displayedItemId != previousItemId || itemQuantityNeeded < previousItemQuantityNeeded,
+			client.getTickCount());
+		if (state.isInEquipCooldown())
 		{
 			// A setup can be opened with all gear already in the bag.
 			if (temporaryBankLayout == null)
@@ -152,7 +139,7 @@ class QuickWithdrawOverlay extends Overlay
 		}
 
 		// Let Bank Tags resolve the requested item against potion storage as well as the bank.
-		final int itemToShowOnTileId = currentWithdrawalPhase == Phase.INVENTORY && !isGearEquipped()
+		final int itemToShowOnTileId = state.isInInventoryPhase() && !isGearEquipped()
 				? -1 : displayedItemId;
 
 		if (temporaryBankLayout == null)
@@ -216,7 +203,7 @@ class QuickWithdrawOverlay extends Overlay
 		final Map<Integer, Integer> inventory = counts(InventoryID.INV);
 		final Map<Integer, Integer> equipment = counts(InventoryID.WORN);
 
-		applyOptimisticWithdrawals(inventory, equipment);
+		state.applyOptimisticWithdrawals(inventory, equipment, itemManager::canonicalize);
 
 		final ItemContainer bank = client.getItemContainer(InventoryID.BANK);
 		displayedItemId = -1;
@@ -224,17 +211,17 @@ class QuickWithdrawOverlay extends Overlay
 		itemQuantityNeeded = 0;
 		final Item[] bankItems = getAvailableBankItems(bank);
 		itemResolver.resolveSetupItems(bankItems, inventory, equipment, setup.getEquipment(), setup.getInventory(),
-			bankItemIdsWithWithdrawAllClicks, itemManager, config.allowDifferentPotionDoses());
-		if (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN)
+			state.bankItemIdsWithWithdrawAllClicks, itemManager, config.allowDifferentPotionDoses());
+		if (state.isInEquipCooldown())
 		{
 			// The timer is a reminder. Only confirmed equipment advances the guide.
 			if (!isGearEquipped())
 			{
 				return;
 			}
-			currentWithdrawalPhase = Phase.INVENTORY;
+			state.startInventoryPhase();
 		}
-		if (currentWithdrawalPhase == Phase.INVENTORY && !"unavailable".equals(wornSource) && !isGearEquipped())
+		if (state.isInInventoryPhase() && !"unavailable".equals(wornSource) && !isGearEquipped())
 		{
 			// A piece may have been deposited after the guide moved to inventory.
 			final Map<Integer, Integer> bag = new HashMap<>(inventory);
@@ -243,16 +230,16 @@ class QuickWithdrawOverlay extends Overlay
 			{
 				if (QuickWithdrawItemResolver.countMissingQuantity(gear, bag, worn) > 0)
 				{
-					currentWithdrawalPhase = Phase.GEAR;
+					state.returnToGearPhase();
 					break;
 				}
 			}
 		}
-		if (currentWithdrawalPhase == Phase.GEAR)
+		if (state.isInGearPhase())
 		{
 			updateUnequippedGearId();
 			final QuickWithdrawItemResolver.NextItem nextGearItemToWithdraw = itemResolver.findNextItemToWithdraw(
-				setup.getEquipment(), inventory, equipment, bankItems, bankItemIdsWithWithdrawAllClicks, itemManager);
+				setup.getEquipment(), inventory, equipment, bankItems, state.bankItemIdsWithWithdrawAllClicks, itemManager);
 			if (nextGearItemToWithdraw != null)
 			{
 				setDisplayedItem(nextGearItemToWithdraw);
@@ -261,12 +248,11 @@ class QuickWithdrawOverlay extends Overlay
 			final int delay = 3;
 			if (!isGearEquipped())
 			{
-				currentWithdrawalPhase = Phase.EQUIP_COOLDOWN;
-				equipCooldownEndsAtNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(delay);
+				state.startEquipCooldown(delay);
 				return;
 			}
 
-			currentWithdrawalPhase = Phase.INVENTORY;
+			state.startInventoryPhase();
 		}
 		else
 		{
@@ -278,7 +264,7 @@ class QuickWithdrawOverlay extends Overlay
 		}
 		updateUnequippedGearId();
 		final QuickWithdrawItemResolver.NextItem nextInventoryItemToWithdraw = itemResolver.findNextItemToWithdraw(
-			setup.getInventory(), inventory, null, bankItems, bankItemIdsWithWithdrawAllClicks, itemManager);
+			setup.getInventory(), inventory, null, bankItems, state.bankItemIdsWithWithdrawAllClicks, itemManager);
 		if (nextInventoryItemToWithdraw != null)
 		{
 			setDisplayedItem(nextInventoryItemToWithdraw);
@@ -352,56 +338,6 @@ class QuickWithdrawOverlay extends Overlay
 		return -1;
 	}
 
-	private void applyOptimisticWithdrawals(Map<Integer, Integer> inventory, Map<Integer, Integer> equipment)
-	{
-		pendingWithdrawals.entrySet().removeIf(entry ->
-		{
-			final int withdrawalItemId = entry.getKey();
-			final ExpectedWithdrawal withdrawal = entry.getValue();
-			final int observed = inventory.getOrDefault(withdrawalItemId, 0) + equipment.getOrDefault(withdrawalItemId, 0);
-			withdrawal.confirm(observed);
-			if (withdrawal.quantity == 0)
-			{
-				return true;
-			}
-			if (System.nanoTime() - withdrawal.clickedAt >= TimeUnit.SECONDS.toNanos(3))
-			{
-				if (withdrawal.gear)
-				{
-					currentWithdrawalPhase = Phase.GEAR;
-					equipCooldownEndsAtNanos = 0;
-				}
-				bankItemIdsWithWithdrawAllClicks.removeIf(bankId -> itemManager.canonicalize(bankId) == withdrawalItemId);
-				return true;
-			}
-			inventory.merge(withdrawalItemId, withdrawal.quantity, Integer::sum);
-			return false;
-		});
-	}
-
-	static final class ExpectedWithdrawal
-	{
-		private int observed;
-		int quantity;
-		boolean stackable;
-		int reservedSlots;
-		boolean gear;
-		long clickedAt = System.nanoTime();
-
-		ExpectedWithdrawal(int observed, int quantity)
-		{
-			this.observed = observed;
-			this.quantity = quantity;
-		}
-
-		void confirm(int held)
-		{
-			final int received = Math.max(0, held - observed);
-			quantity = Math.max(0, quantity - received);
-			reservedSlots = Math.max(0, reservedSlots - received);
-			observed = held;
-		}
-	}
 
 	private Map<Integer, Integer> counts(int containerId)
 	{
@@ -458,13 +394,13 @@ class QuickWithdrawOverlay extends Overlay
 		{
 			return;
 		}
-		if (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN || blockClicksUntilTileUpdates || withdrawXLockedUntilTick != 0
+		if (state.isWithdrawalBlocked()
 			|| displayedItemBankQuantity == 0 || widget.getItemId() <= 0 || itemManager.canonicalize(widget.getItemId()) != displayedItemId)
 		{
 			event.consume();
 			return;
 		}
-		if (currentWithdrawalPhase == Phase.INVENTORY && !isGearEquipped())
+		if (state.isInInventoryPhase() && !isGearEquipped())
 		{
 			event.consume();
 			return;
@@ -472,32 +408,20 @@ class QuickWithdrawOverlay extends Overlay
 		final int quantity = Math.min(withdrawQuantity(event.getMenuOption()), displayedItemBankQuantity);
 		if (quantity <= 0)
 		{
-			withdrawXLockedUntilTick = client.getTickCount() + UNKNOWN_AMOUNT_RETRY_TICKS;
+			state.lockUnknownAmount(client.getTickCount());
 			return;
 		}
 		if ("Withdraw-All".equals(event.getMenuOption()))
 		{
-			// The bank can report the old stack until the withdrawal arrives.
-			bankItemIdsWithWithdrawAllClicks.add(displayedBankItemId);
+			state.markWithdrawAllClicked(displayedBankItemId);
 		}
-		blockClicksUntilTileUpdates = true;
+		state.blockClicksUntilTileUpdated();
 		final int withdrawalItemId = displayedItemId;
 		final int observed = counts(InventoryID.INV).getOrDefault(withdrawalItemId, 0)
 			+ counts(InventoryID.WORN).getOrDefault(withdrawalItemId, 0);
-		final ExpectedWithdrawal previous = pendingWithdrawals.get(withdrawalItemId);
-		if (previous != null)
-		{
-			previous.confirm(observed);
-		}
-		pendingWithdrawals.put(withdrawalItemId, new ExpectedWithdrawal(
-				observed,
-				quantity + (previous == null ? 0 : previous.quantity)
-		));
-		final ExpectedWithdrawal pending = pendingWithdrawals.get(withdrawalItemId);
-		pending.stackable = itemManager.getItemComposition(displayedBankItemId).isStackable();
-		pending.reservedSlots = pending.stackable ? 1 : Math.min(
-			pending.quantity, new InventorySpace(readInventoryItems(), itemManager::canonicalize).freeSlots());
-		pending.gear = currentWithdrawalPhase == Phase.GEAR;
+		final boolean stackable = itemManager.getItemComposition(displayedBankItemId).isStackable();
+		final int freeSlots = stackable ? 0 : new InventorySpace(readInventoryItems(), itemManager::canonicalize).freeSlots();
+		state.recordWithdrawal(withdrawalItemId, quantity, observed, stackable, freeSlots);
 		// Let the bank handle the click before we replace the item in the tile.
 		final InventorySetup clickedSetup = setup;
 		final BankTagsPlugin clickedBank = overlayBankTags;
@@ -511,7 +435,7 @@ class QuickWithdrawOverlay extends Overlay
 				}
 				// Consecutive copies can occupy the same tile with the same ID and quantity.
 				// A completed optimistic refresh still makes the next click valid.
-				blockClicksUntilTileUpdates = false;
+				state.allowClicksAfterTileUpdate();
 			}
 		});
 	}
@@ -570,12 +494,7 @@ class QuickWithdrawOverlay extends Overlay
 		unequippedGearId = -1;
 		itemQuantityNeeded = 0;
 		displayedItemBankQuantity = 0;
-		bankItemIdsWithWithdrawAllClicks.clear();
-		withdrawXLockedUntilTick = 0;
-		blockClicksUntilTileUpdates = false;
-		pendingWithdrawals.clear();
-		currentWithdrawalPhase = Phase.GEAR;
-		equipCooldownEndsAtNanos = 0;
+		state.resetWithdrawals();
 		isMismatchedPotionDosage = false;
 		isDisplayingDifferentDose = false;
 		blockedReason = "";
@@ -592,15 +511,15 @@ class QuickWithdrawOverlay extends Overlay
 	@Override
 	public Dimension render(Graphics2D graphics)
 	{
-		final Rectangle cell = isActive() || (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN && hasCurrentLayout())
+		final Rectangle cell = isActive() || (state.isInEquipCooldown() && hasCurrentLayout())
 			? tile.bounds(quickWithdrawSlot) : null;
 		if (cell == null)
 		{
 			return null;
 		}
-		if (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN)
+		if (state.isInEquipCooldown())
 		{
-			tile.drawCooldown(graphics, cell, equipCooldownEndsAtNanos, "unavailable".equals(wornSource));
+			tile.drawCooldown(graphics, cell, state.getEquipCooldownEndsAtNanos(), "unavailable".equals(wornSource));
 		}
 		else if (displayedItemId > 0)
 		{
@@ -614,7 +533,7 @@ class QuickWithdrawOverlay extends Overlay
 				return null;
 			}
 			final boolean shortfall = displayedItemBankQuantity == 0;
-			final boolean blocked = currentWithdrawalPhase == Phase.INVENTORY && !isGearEquipped();
+			final boolean blocked = state.isInInventoryPhase() && !isGearEquipped();
 			tile.drawItem(graphics, cell, displayedItemId, unequippedGearId, shortfall, blocked,
 				isMismatchedPotionDosage, isDisplayingVariant, isDisplayingDifferentDose);
 		}
@@ -681,8 +600,6 @@ class QuickWithdrawOverlay extends Overlay
 	private String setupName = "";
 	private List<Integer> setupGear = List.of();
 	private List<Integer> setupInventory = List.of();
-	private boolean waitingForDeposit;
-	private boolean capacityNoticeShown;
 	private String currentStatus = "";
 	private long statusSinceNanos;
 	private Item[] lastWornItems;
@@ -718,7 +635,7 @@ class QuickWithdrawOverlay extends Overlay
 
 	void onInventoryUpdated(boolean depositCompleted)
 	{
-		if (waitingForDeposit && depositCompleted)
+		if (state.waitingForDeposit && depositCompleted)
 		{
 			clearGuide();
 		}
@@ -787,7 +704,7 @@ class QuickWithdrawOverlay extends Overlay
 			return;
 		}
 		refresh(originalSetup, bankTags);
-		debugState(readEquippedItems(), readInventoryItems(), currentWithdrawalPhase.name(), unequippedGearId);
+		debugState(readEquippedItems(), readInventoryItems(), state.getWithdrawalPhase().name(), unequippedGearId);
 		reportStatus(blockedReason);
 	}
 
@@ -918,7 +835,7 @@ class QuickWithdrawOverlay extends Overlay
 		final int freeSlots = inventoryItems == null ? -1
 			: new InventorySpace(inventoryItems, itemManager::canonicalize).freeSlots();
 		final int projectedFreeSlots = inventoryItems == null ? -1 : projectedSpace(inventoryItems).freeSlots();
-		final String state = "game=" + client.getGameState()
+		final String debugSnapshot = "game=" + client.getGameState()
 			+ " containers=" + containers
 			+ " bankSideVisible=" + (side != null && !side.isHidden())
 			+ " bankSideChildren=" + (children == null ? -1 : children.length)
@@ -930,11 +847,11 @@ class QuickWithdrawOverlay extends Overlay
 			+ " allowDifferentDoses=" + config.allowDifferentPotionDoses()
 			+ " status=" + blockedReason
 			+ " setupGear=" + setupGear + " worn=" + itemIdsAsString(equippedGear)
-			+ " bag=" + itemIdsAsString(inventoryItems) + " pending=" + pendingWithdrawals.keySet();
-		if (!state.equals(lastDebugState))
+			+ " bag=" + itemIdsAsString(inventoryItems) + " pending=" + state.getPendingWithdrawalItemIds();
+		if (!debugSnapshot.equals(lastDebugState))
 		{
-			log.info("Quick Withdraw debug: {}", state);
-			lastDebugState = state;
+			log.info("Quick Withdraw debug: {}", debugSnapshot);
+			lastDebugState = debugSnapshot;
 		}
 	}
 
@@ -961,7 +878,7 @@ class QuickWithdrawOverlay extends Overlay
 		if (isDepositOption(event.getMenuOption()) || event.getParam1() == InterfaceID.Bankmain.DEPOSITINV
 			|| event.getParam1() == InterfaceID.Bankmain.DEPOSITWORN)
 		{
-			waitingForDeposit = true;
+			state.waitingForDeposit = true;
 			return;
 		}
 		if (!isTileWithdrawal(event))
@@ -987,15 +904,15 @@ class QuickWithdrawOverlay extends Overlay
 		if (space == null || !space.canReceive(canonicalItemId, stackable))
 		{
 			event.consume();
-			if (space != null && !capacityNoticeShown)
+			if (space != null && !state.capacityNoticeShown)
 			{
 				client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
 						"<col=ff981f>Quick Withdraw:</col> Make room in your inventory first.", null);
-				capacityNoticeShown = true;
+				state.capacityNoticeShown = true;
 			}
 			return;
 		}
-		capacityNoticeShown = false;
+		state.capacityNoticeShown = false;
 		onWithdraw(event);
 	}
 
@@ -1007,11 +924,7 @@ class QuickWithdrawOverlay extends Overlay
 	private InventorySpace projectedSpace(Item[] inventory)
 	{
 		final InventorySpace space = new InventorySpace(inventory, itemManager::canonicalize);
-		for (Map.Entry<Integer, ExpectedWithdrawal> entry : pendingWithdrawals.entrySet())
-		{
-			final ExpectedWithdrawal pending = entry.getValue();
-			space.reserve(entry.getKey(), pending.stackable, pending.reservedSlots);
-		}
+		state.reserveSpaceForPendingWithdrawals(space);
 		return space;
 	}
 
@@ -1019,8 +932,8 @@ class QuickWithdrawOverlay extends Overlay
 	{
 		clear();
 		originalSetup = null;
-		capacityNoticeShown = false;
-		waitingForDeposit = false;
+		state.capacityNoticeShown = false;
+		state.waitingForDeposit = false;
 	}
 
 	private void reportStatus(String message)

@@ -155,9 +155,42 @@ public class QuickWithdrawPluginTest
 	}
 
 	@Test
+	public void blocksWithdrawalsDuringCooldownAndTileUpdates()
+	{
+		QuickWithdrawState state = new QuickWithdrawState();
+		assertFalse(state.isWithdrawalBlocked());
+
+		state.startEquipCooldown(3);
+		assertTrue(state.isInEquipCooldown());
+		assertTrue(state.isWithdrawalBlocked());
+
+		state.startInventoryPhase();
+		assertTrue(state.isInInventoryPhase());
+		state.blockClicksUntilTileUpdated();
+		assertTrue(state.isWithdrawalBlocked());
+		state.allowClicksAfterTileUpdate();
+		assertFalse(state.isWithdrawalBlocked());
+	}
+
+	@Test
+	public void unlocksUnknownWithdrawalAfterRetryOrProgress()
+	{
+		QuickWithdrawState state = new QuickWithdrawState();
+		state.lockUnknownAmount(100);
+		state.updateWithdrawalLock(false, 104);
+		assertTrue(state.isWithdrawalBlocked());
+		state.updateWithdrawalLock(false, 105);
+		assertFalse(state.isWithdrawalBlocked());
+
+		state.lockUnknownAmount(200);
+		state.updateWithdrawalLock(true, 201);
+		assertFalse(state.isWithdrawalBlocked());
+	}
+
+	@Test
 	public void pendingWithdrawalConfirmsOnlyReceivedQuantity()
 	{
-		QuickWithdrawOverlay.ExpectedWithdrawal pending = new QuickWithdrawOverlay.ExpectedWithdrawal(10, 5);
+		QuickWithdrawState.ExpectedWithdrawal pending = new QuickWithdrawState.ExpectedWithdrawal(10, 5);
 		pending.reservedSlots = 5;
 		pending.confirm(12);
 		assertEquals(3, pending.quantity);
