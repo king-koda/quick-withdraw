@@ -420,7 +420,7 @@ class QuickWithdrawOverlay extends Overlay
 		final int observed = counts(InventoryID.INV).getOrDefault(withdrawalItemId, 0)
 			+ counts(InventoryID.WORN).getOrDefault(withdrawalItemId, 0);
 		final boolean stackable = itemManager.getItemComposition(displayedBankItemId).isStackable();
-		final int freeSlots = stackable ? 0 : new InventorySpace(readInventoryItems(), itemManager::canonicalize).freeSlots();
+		final int freeSlots = stackable ? 0 : new InventorySpace(readInventoryItems(), itemManager::canonicalize).getFreeInventorySlots();
 		state.recordWithdrawal(withdrawalItemId, quantity, observed, stackable, freeSlots);
 		// Let the bank handle the click before we replace the item in the tile.
 		final InventorySetup clickedSetup = setup;
@@ -538,58 +538,6 @@ class QuickWithdrawOverlay extends Overlay
 				isMismatchedPotionDosage, isDisplayingVariant, isDisplayingDifferentDose);
 		}
 		return null;
-	}
-
-	static final class InventorySpace
-	{
-		private int remainingSlots = 28;
-		private final Set<Integer> occupiedItemIds = new HashSet<>();
-
-		InventorySpace(Item[] inventoryItems, java.util.function.IntUnaryOperator canonicalize)
-		{
-			if (inventoryItems == null)
-			{
-				remainingSlots = 0;
-				return;
-			}
-			for (Item item : inventoryItems)
-			{
-				if (item != null && item.getId() > 0 && item.getQuantity() > 0)
-				{
-					remainingSlots--;
-					occupiedItemIds.add(canonicalize.applyAsInt(item.getId()));
-				}
-			}
-		}
-
-		int freeSlots()
-		{
-			return Math.max(0, remainingSlots);
-		}
-
-		boolean canReceive(int itemId, boolean stackable)
-		{
-			return remainingSlots > 0 || stackable && occupiedItemIds.contains(itemId);
-		}
-
-		void reserve(int itemId, boolean stackable, int amount)
-		{
-			if (amount <= 0)
-			{
-				return;
-			}
-			if (stackable)
-			{
-				if (occupiedItemIds.add(itemId))
-				{
-					remainingSlots--;
-				}
-			}
-			else
-			{
-				remainingSlots -= amount;
-			}
-		}
 	}
 
 	// Standalone integration and bank layout handling.
@@ -833,8 +781,8 @@ class QuickWithdrawOverlay extends Overlay
 		final Widget side = client.getWidget(InterfaceID.Bankside.ITEMS);
 		final Widget[] children = side == null ? null : side.getChildren();
 		final int freeSlots = inventoryItems == null ? -1
-			: new InventorySpace(inventoryItems, itemManager::canonicalize).freeSlots();
-		final int projectedFreeSlots = inventoryItems == null ? -1 : projectedSpace(inventoryItems).freeSlots();
+			: new InventorySpace(inventoryItems, itemManager::canonicalize).getFreeInventorySlots();
+		final int projectedFreeSlots = inventoryItems == null ? -1 : projectedSpace(inventoryItems).getFreeInventorySlots();
 		final String debugSnapshot = "game=" + client.getGameState()
 			+ " containers=" + containers
 			+ " bankSideVisible=" + (side != null && !side.isHidden())

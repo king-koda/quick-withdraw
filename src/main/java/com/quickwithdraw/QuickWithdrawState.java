@@ -7,8 +7,6 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntUnaryOperator;
 
-import com.quickwithdraw.QuickWithdrawOverlay.InventorySpace;
-
 /** Tracks withdrawal progress and pending clicks across bank refreshes. */
 final class QuickWithdrawState
 {

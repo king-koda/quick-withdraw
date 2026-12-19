@@ -1,7 +1,6 @@
 package com.quickwithdraw;
 
 import com.quickwithdraw.QuickWithdrawOverlay.InventorySetup;
-import com.quickwithdraw.QuickWithdrawOverlay.InventorySpace;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -208,11 +207,11 @@ public class QuickWithdrawPluginTest
 		for (int i = 0; i < 27; i++) items[i] = new Item(100 + i, 1);
 		InventorySpace space = new InventorySpace(items, id -> id);
 		space.reserve(10, true, 1);
-		assertEquals(0, space.freeSlots());
+		assertEquals(0, space.getFreeInventorySlots());
 		assertTrue(space.canReceive(10, true));
 		assertFalse(space.canReceive(20, false));
 		space.reserve(10, true, 1);
-		assertEquals(0, space.freeSlots());
+		assertEquals(0, space.getFreeInventorySlots());
 	}
 
 	@Test
@@ -220,9 +219,9 @@ public class QuickWithdrawPluginTest
 	{
 		Widget[] widgets = new Widget[28];
 		for (int i = 0; i < widgets.length; i++) widgets[i] = bankSideSlot(i, ItemID.BLANKOBJECT);
-		assertEquals(28, new InventorySpace(QuickWithdrawOverlay.itemsFromBankSide(widgets), id -> id).freeSlots());
+		assertEquals(28, new InventorySpace(QuickWithdrawOverlay.itemsFromBankSide(widgets), id -> id).getFreeInventorySlots());
 		widgets[5] = bankSideSlot(5, 2657);
-		assertEquals(27, new InventorySpace(QuickWithdrawOverlay.itemsFromBankSide(widgets), id -> id).freeSlots());
+		assertEquals(27, new InventorySpace(QuickWithdrawOverlay.itemsFromBankSide(widgets), id -> id).getFreeInventorySlots());
 		assertNull(QuickWithdrawOverlay.itemsFromBankSide(new Widget[0]));
 	}
 
