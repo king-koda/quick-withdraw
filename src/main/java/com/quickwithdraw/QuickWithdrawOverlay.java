@@ -5,7 +5,6 @@ import java.awt.Dimension;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -19,7 +18,6 @@ import java.util.stream.Collectors;
 import javax.inject.Inject;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
-import net.runelite.api.EnumID;
 import net.runelite.api.Item;
 import net.runelite.api.ItemComposition;
 import net.runelite.api.ItemContainer;
@@ -39,6 +37,8 @@ import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayPosition;
+import net.runelite.client.ui.overlay.tooltip.Tooltip;
+import net.runelite.client.ui.overlay.tooltip.TooltipManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -63,13 +63,15 @@ class QuickWithdrawOverlay extends Overlay
 	private final BankSearch bankSearch;
 	private final ItemManager itemManager;
 	private final QuickWithdrawConfig config;
+	private final TooltipManager tooltipManager;
 	private InventorySetup setup;
 	private BankTagsPlugin overlayBankTags;
 	private Layout original;
-	private Layout layoutWithTile;
+	private Layout temporaryBankLayout;
 	private int originalOptions;
 	private int quickWithdrawSlot;
 	private int displayedItemId = -1;
+	private int displayedRequestedId = -1;
 	private int unequippedGearId = -1;
 	private int itemQuantityNeeded;
 	private int withdrawXLockedUntilTick;
@@ -77,21 +79,24 @@ class QuickWithdrawOverlay extends Overlay
 	private int displayedItemBankQuantity;
 	private int displayedBankItemId;
 	private final Set<Integer> bankItemIdsWithWithdrawAllClicks = new HashSet<>();
-	private Phase withdrawalPhase = Phase.GEAR;
+	private Phase currentWithdrawalPhase = Phase.GEAR;
 	private long equipCooldownEndsAtNanos;
 	private final Map<Integer, ExpectedWithdrawal> pendingWithdrawals = new LinkedHashMap<>();
-	private boolean potionDosageMismatch;
-	private boolean displayedAlternative;
+	private boolean isMismatchedPotionDosage;
+	private boolean isDisplayingDifferentDose;
+	private String blockedReason = "";
+	private boolean isDisplayingVariant;
 
 	@Inject
 	QuickWithdrawOverlay(Client client, ClientThread clientThread, BankSearch bankSearch,
-						 ItemManager itemManager, QuickWithdrawConfig config)
+						 ItemManager itemManager, QuickWithdrawConfig config, TooltipManager tooltipManager)
 	{
 		this.client = client;
 		this.clientThread = clientThread;
 		this.bankSearch = bankSearch;
 		this.itemManager = itemManager;
 		this.config = config;
+		this.tooltipManager = tooltipManager;
 		setPosition(OverlayPosition.DYNAMIC);
 		setLayer(OverlayLayer.ABOVE_WIDGETS);
 	}
@@ -113,7 +118,7 @@ class QuickWithdrawOverlay extends Overlay
 		}
 		if (!hasCurrentLayout())
 		{
-			layoutWithTile = null;
+			temporaryBankLayout = null;
 			setup = selected;
 			overlayBankTags = tags;
 			original = tags.getActiveLayout();
@@ -128,14 +133,14 @@ class QuickWithdrawOverlay extends Overlay
 		{
 			withdrawXLockedUntilTick = 0;
 		}
-		if (withdrawalPhase == Phase.EQUIP_COOLDOWN)
+		if (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN)
 		{
 			// A setup can be opened with all gear already in the bag.
-			if (layoutWithTile == null)
+			if (temporaryBankLayout == null)
 			{
-				layoutWithTile = new Layout(original);
-				layoutWithTile.setItemAtPos(-1, quickWithdrawSlot);
-				overlayBankTags.openTag(original.getTag(), layoutWithTile,
+				temporaryBankLayout = new Layout(original);
+				temporaryBankLayout.setItemAtPos(-1, quickWithdrawSlot);
+				overlayBankTags.openTag(original.getTag(), temporaryBankLayout,
 					originalOptions & ~BankTagsService.OPTION_ALLOW_MODIFICATIONS);
 				bankSearch.layoutBank();
 			}
@@ -147,29 +152,69 @@ class QuickWithdrawOverlay extends Overlay
 			return;
 		}
 
-		final int layoutItemId = potionDosageMismatch
-				|| (withdrawalPhase == Phase.INVENTORY && !isGearEquipped())
+		// Let Bank Tags resolve the requested item against potion storage as well as the bank.
+		final int itemToShowOnTileId = currentWithdrawalPhase == Phase.INVENTORY && !isGearEquipped()
 				? -1 : displayedItemId;
 
-		if (layoutWithTile == null)
+		if (temporaryBankLayout == null)
 		{
-			layoutWithTile = new Layout(original);
-			layoutWithTile.setItemAtPos(layoutItemId, quickWithdrawSlot);
-			overlayBankTags.openTag(original.getTag(), layoutWithTile,
+			temporaryBankLayout = new Layout(original);
+			temporaryBankLayout.setItemAtPos(itemToShowOnTileId, quickWithdrawSlot);
+			overlayBankTags.openTag(original.getTag(), temporaryBankLayout,
 					originalOptions & ~BankTagsService.OPTION_ALLOW_MODIFICATIONS);
 			bankSearch.layoutBank();
 		}
-		else if (layoutWithTile.getItemAtPos(quickWithdrawSlot) != layoutItemId)
+		else if (temporaryBankLayout.getItemAtPos(quickWithdrawSlot) != itemToShowOnTileId)
 		{
-			layoutWithTile.setItemAtPos(layoutItemId, quickWithdrawSlot);
+			temporaryBankLayout.setItemAtPos(itemToShowOnTileId, quickWithdrawSlot);
 			bankSearch.layoutBank();
 		}
+		if (itemToShowOnTileId > 0 && displayedItemBankQuantity == 0)
+		{
+			useCustomVariant(itemToShowOnTileId);
+		}
+	}
+
+	// Bank Tags can show a potion from storage in this slot. Placeholder tiles
+	// use Integer.MAX_VALUE as their displayed quantity.
+	private void useCustomVariant(int requestedId)
+	{
+		final Widget bankItems = client.getWidget(InterfaceID.Bankmain.ITEMS);
+		final Widget tile = bankItems == null ? null : bankItems.getChild(quickWithdrawSlot);
+		if (tile == null || tile.isHidden() || tile.getItemQuantity() <= 0
+			|| tile.getItemQuantity() == Integer.MAX_VALUE || tile.getItemId() <= 0)
+		{
+			return;
+		}
+
+		final int tileItemId = itemManager.canonicalize(tile.getItemId());
+		final List<Integer> customVariants = getCustomVariants().getOrDefault(requestedId, List.of());
+		final int allowedItemId = resolveItemId(requestedId, Set.of(tileItemId), config.fuzzyMatching(),
+			ItemVariationMapping::map, id -> itemManager.getItemComposition(id).getName(),
+			customVariants, config.allowDifferentPotionDoses());
+		if (allowedItemId != tileItemId)
+		{
+			return;
+		}
+
+		displayedBankItemId = tile.getItemId();
+		displayedItemId = tileItemId;
+		displayedItemBankQuantity = tile.getItemQuantity();
+		isMismatchedPotionDosage = false;
+		isDisplayingVariant = tileItemId != requestedId;
+		isDisplayingDifferentDose = isDifferentPotionDosage(requestedId, tileItemId);
+		blockedReason = isDisplayingDifferentDose
+			? "Using " + itemManager.getItemComposition(tileItemId).getName()
+				+ " instead of " + itemManager.getItemComposition(requestedId).getName() + "."
+			: "";
 	}
 
 	private void findNextItem()
 	{
-		potionDosageMismatch = false;
-		displayedAlternative = false;
+		isMismatchedPotionDosage = false;
+		isDisplayingDifferentDose = false;
+		blockedReason = "";
+		isDisplayingVariant = false;
 
 		final Map<Integer, Integer> inventory = counts(InventoryID.INV);
 		final Map<Integer, Integer> equipment = counts(InventoryID.WORN);
@@ -178,23 +223,20 @@ class QuickWithdrawOverlay extends Overlay
 
 		final ItemContainer bank = client.getItemContainer(InventoryID.BANK);
 		displayedItemId = -1;
+		displayedRequestedId = -1;
 		itemQuantityNeeded = 0;
 		final Item[] bankItems = getAvailableBankItems(bank);
-		if (bankItems.length == 0)
-		{
-			return;
-		}
 		resolveSetupItems(bankItems, inventory, equipment);
-		if (withdrawalPhase == Phase.EQUIP_COOLDOWN)
+		if (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN)
 		{
 			// The timer is a reminder. Only confirmed equipment advances the guide.
 			if (!isGearEquipped())
 			{
 				return;
 			}
-			withdrawalPhase = Phase.INVENTORY;
+			currentWithdrawalPhase = Phase.INVENTORY;
 		}
-		if (withdrawalPhase == Phase.INVENTORY && !"unavailable".equals(wornSource) && !isGearEquipped())
+		if (currentWithdrawalPhase == Phase.INVENTORY && !"unavailable".equals(wornSource) && !isGearEquipped())
 		{
 			// A piece may have been deposited after the guide moved to inventory.
 			final Map<Integer, Integer> bag = new HashMap<>(inventory);
@@ -203,12 +245,12 @@ class QuickWithdrawOverlay extends Overlay
 			{
 				if (countMissingQuantity(gear, bag, worn) > 0)
 				{
-					withdrawalPhase = Phase.GEAR;
+					currentWithdrawalPhase = Phase.GEAR;
 					break;
 				}
 			}
 		}
-		if (withdrawalPhase == Phase.GEAR)
+		if (currentWithdrawalPhase == Phase.GEAR)
 		{
 			final NextItem nextGearItem = findNextItemToWithdraw(setup.getEquipment(), inventory, equipment, bankItems);
 			if (nextGearItem != null)
@@ -219,12 +261,12 @@ class QuickWithdrawOverlay extends Overlay
 			final int delay = 3;
 			if (!isGearEquipped())
 			{
-				withdrawalPhase = Phase.EQUIP_COOLDOWN;
+				currentWithdrawalPhase = Phase.EQUIP_COOLDOWN;
 				equipCooldownEndsAtNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(delay);
 				return;
 			}
 
-			withdrawalPhase = Phase.INVENTORY;
+			currentWithdrawalPhase = Phase.INVENTORY;
 		}
 		else
 		{
@@ -256,51 +298,217 @@ class QuickWithdrawOverlay extends Overlay
 				available.add(itemManager.canonicalize(item.getId()));
 			}
 		}
-		final Map<Integer, String> names = new HashMap<>();
+		final Set<Integer> availableBankItemIds = new HashSet<>();
+		for (Item item : bankItems)
+		{
+			if (item != null && item.getId() > 0 && item.getQuantity() > 0
+				&& !bankItemIdsWithWithdrawAllClicks.contains(item.getId())
+				&& itemManager.getItemComposition(item.getId()).getPlaceholderTemplateId() == -1)
+			{
+				availableBankItemIds.add(itemManager.canonicalize(item.getId()));
+			}
+		}
+		final Map<Integer, String> itemNamesById = new HashMap<>();
+		final Map<Integer, Set<Integer>> matchingItemIdsByRequestedId = new HashMap<>();
+		final Map<Integer, List<Integer>> customVariants = getCustomVariants();
 		for (List<InventorySetupsItem> items : List.of(setup.getEquipment(), setup.getInventory()))
 		{
 			for (InventorySetupsItem item : items)
 			{
 				if (item.getId() > 0)
 				{
-					item.preferredId = preferredItem(item.getId(), available, item.isFuzzy(),
-						ItemVariationMapping::map, id -> names.computeIfAbsent(id,
-							key -> itemManager.getItemComposition(key).getName()));
+					final List<Integer> customVariantIds = customVariants.getOrDefault(item.getId(), List.of());
+					final java.util.function.IntFunction<String> getItemName = id -> itemNamesById.computeIfAbsent(id,
+						key -> itemManager.getItemComposition(key).getName());
+					item.nextBankItemId = resolveItemId(item.getId(), availableBankItemIds, item.isFuzzy(),
+						ItemVariationMapping::map, getItemName, customVariantIds, config.allowDifferentPotionDoses());
+					item.matchingItemIds = matchingItemIdsByRequestedId.computeIfAbsent(item.getId(), requested -> {
+						final Set<Integer> matchingIds = new HashSet<>();
+						for (int candidate : available)
+						{
+							if (resolveItemId(requested, Set.of(candidate), item.isFuzzy(),
+								ItemVariationMapping::map, getItemName, customVariantIds, config.allowDifferentPotionDoses()) == candidate)
+							{
+								matchingIds.add(candidate);
+							}
+						}
+						return matchingIds;
+					});
 				}
 			}
 		}
 	}
 
-	// Only use a name when it identifies one distinct available item.
-	static int preferredItem(int requested, Set<Integer> available, boolean alternatives,
-		IntUnaryOperator variation, java.util.function.IntFunction<String> name)
+	private Map<Integer, List<Integer>> getCustomVariants()
 	{
-		if (available.contains(requested) || !alternatives)
-		{
-			return requested;
+		final Map<Integer, List<Integer>> customVariants = new LinkedHashMap<>();
+		parseCustomVariants(config.customVariants()).forEach((requested, variants) -> {
+			final List<Integer> customVariantCanonicalIds = customVariants.computeIfAbsent(itemManager.canonicalize(requested),
+				key -> new ArrayList<>());
+			for (int variant : variants)
+			{
+				customVariantCanonicalIds.add(itemManager.canonicalize(variant));
+			}
+		});
+		return customVariants;
+	}
+
+	// Each pair is directional. Invalid entries are ignored independently.
+	static Map<Integer, List<Integer>> parseCustomVariants(String customVariantsConfigValue)
+	{
+		final Map<Integer, List<Integer>> customVariants = new LinkedHashMap<>();
+		if (customVariantsConfigValue == null || customVariantsConfigValue.isBlank()) {
+			return customVariants;
 		}
-		for (int id : available)
+		for (String configuredPair : customVariantsConfigValue.split("[\\r\\n;]+")) {
+			final String[] itemIdStrings = configuredPair.trim().split("[:,]", -1);
+			if (itemIdStrings.length != 2) {
+				continue;
+			}
+			try {
+				final int requestedId = Integer.parseInt(itemIdStrings[0].trim());
+				final int variantId = Integer.parseInt(itemIdStrings[1].trim());
+				if (requestedId > 0 && variantId > 0 && requestedId != variantId) {
+					customVariants.computeIfAbsent(requestedId, unusedRequestedId -> new ArrayList<>()).add(variantId);
+				}
+			} catch (NumberFormatException ignored) {
+				// Skip malformed pairs.
+			}
+		}
+		return customVariants;
+	}
+
+	// Only use a name when it identifies one distinct available item.
+	static int resolveItemId(int requestedItemId, Set<Integer> availableItemIds, boolean shouldAllowVariants,
+		IntUnaryOperator variation, java.util.function.IntFunction<String> getItemName)
+	{
+		return resolveItemId(requestedItemId, availableItemIds, shouldAllowVariants, variation, getItemName, List.of());
+	}
+
+	static int resolveItemId(int requestedItemId, Set<Integer> availableItemIds, boolean shouldAllowVariants,
+		IntUnaryOperator variation, java.util.function.IntFunction<String> getItemName, List<Integer> customVariantIds)
+	{
+		return resolveItemId(requestedItemId, availableItemIds, shouldAllowVariants, variation, getItemName, customVariantIds, false);
+	}
+
+	static int resolveItemId(int requestedItemId, Set<Integer> availableItemIds, boolean shouldAllowVariants,
+		IntUnaryOperator variation, java.util.function.IntFunction<String> getItemName, List<Integer> customVariantIds,
+		boolean allowDifferentDoses)
+	{
+		if (availableItemIds.contains(requestedItemId))
 		{
-			if (variation.applyAsInt(id) == variation.applyAsInt(requested))
+			return requestedItemId;
+		}
+		// Configured variants take precedence over automatic matching and dose restrictions.
+		for (int id : customVariantIds)
+		{
+			if (availableItemIds.contains(id))
 			{
 				return id;
 			}
 		}
-		final String requestedName = name.apply(requested);
+		// If the exact item and custom substitutes are unavailable, try another dose of
+		// the same potion when enabled. Otherwise, look for an eligible RuneLite variant.
+		if (allowDifferentDoses)
+		{
+			final String requestedName = getItemName.apply(requestedItemId);
+			final int requestedDose = getNumberOfDoses(requestedName);
+			int closest = -1;
+			int distance = Integer.MAX_VALUE;
+			int closestDose = -1;
+			if (requestedDose > 0)
+			{
+				for (int id : availableItemIds)
+				{
+					final String candidateName = getItemName.apply(id);
+					final int candidateDose = getNumberOfDoses(candidateName);
+					if (candidateDose <= 0 || !potionNameWithoutDose(requestedName).equalsIgnoreCase(
+						potionNameWithoutDose(candidateName)))
+					{
+						continue;
+					}
+					final int dosageDifference = Math.abs(requestedDose - candidateDose);
+					if (dosageDifference < distance || dosageDifference == distance && candidateDose > closestDose
+						|| dosageDifference == distance && candidateDose == closestDose && id < closest)
+					{
+						closest = id;
+						distance = dosageDifference;
+						closestDose = candidateDose;
+					}
+				}
+			}
+			if (closest != -1)
+			{
+				return closest;
+			}
+		}
+		if (!shouldAllowVariants)
+		{
+			return requestedItemId;
+		}
+		int best = -1;	
+		int bestDose = Integer.MAX_VALUE;
+		final String requestedName = getItemName.apply(requestedItemId);
+		for (int id : availableItemIds)
+		{
+			if (variation.applyAsInt(id) != variation.applyAsInt(requestedItemId))
+			{
+				continue;
+			}
+			final int requestedDose = getNumberOfDoses(requestedName);
+			final String candidateName = getItemName.apply(id);
+			final int candidateDose = getNumberOfDoses(candidateName);
+			// Same-getItemName dose changes require the dose setting or a configured variant.
+			if (requestedDose > 0 && candidateDose > 0 && requestedDose != candidateDose
+				&& potionNameWithoutDose(requestedName).equalsIgnoreCase(potionNameWithoutDose(candidateName)))
+			{
+				continue;
+			}
+			if (requestedDose > 0 && candidateDose < requestedDose)
+			{
+				continue;
+			}
+			final int rank = candidateDose > 0 ? candidateDose : 0;
+			if (best == -1 || rank < bestDose || rank == bestDose && id < best)
+			{
+				best = id;
+				bestDose = rank;
+			}
+		}
+		if (best != -1)
+		{
+			return best;
+		}
 		if (requestedName == null || requestedName.isBlank() || "null".equalsIgnoreCase(requestedName))
 		{
-			return requested;
+			return requestedItemId;
 		}
 		int match = -1;
-		for (int id : available)
+		for (int id : availableItemIds)
 		{
-			if (requestedName.trim().equalsIgnoreCase(name.apply(id) == null ? "" : name.apply(id).trim()))
+			if (requestedName.trim().equalsIgnoreCase(getItemName.apply(id) == null ? "" : getItemName.apply(id).trim()))
 			{
-				if (match != -1 && match != id) return requested;
+				if (match != -1 && match != id) return requestedItemId;
 				match = id;
 			}
 		}
-		return match == -1 ? requested : match;
+		return match == -1 ? requestedItemId : match;
+	}
+
+	// RuneLite potion names end in the dose count, for example "Prayer potion(4)".
+	static int getNumberOfDoses(String name)
+	{
+		if (name == null)
+		{
+			return -1;
+		}
+		java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("\\(([1-4])\\)$").matcher(name.trim());
+		return matcher.find() ? Integer.parseInt(matcher.group(1)) : -1;
+	}
+
+	static String potionNameWithoutDose(String name)
+	{
+		return name == null ? "" : name.trim().replaceFirst("\\([1-4]\\)$", "").trim();
 	}
 
 	private void setDisplayedItem(NextItem item)
@@ -308,7 +516,7 @@ class QuickWithdrawOverlay extends Overlay
 		displayedBankItemId = item.bankItem.getId();
 		displayedItemId = itemManager.canonicalize(displayedBankItemId);
 		itemQuantityNeeded = item.quantityNeeded;
-		displayedAlternative = item.alternative;
+		isDisplayingVariant = item.isVariant;
 		displayedItemBankQuantity = item.bankItem.getQuantity();
 	}
 
@@ -378,6 +586,7 @@ class QuickWithdrawOverlay extends Overlay
 			{
 				continue;
 			}
+			displayedRequestedId = setupItem.getId();
 			NextItem fuzzyMatch = null;
 			for (Item bankItem : bankItems)
 			{
@@ -396,6 +605,11 @@ class QuickWithdrawOverlay extends Overlay
 						{
 							return new NextItem(bankItem, itemQuantityStillMissing);
 						}
+						if (bankItemId == setupItem.nextBankItemId)
+						{
+							fuzzyMatch = new NextItem(bankItem, itemQuantityStillMissing, true);
+							continue;
+						}
 						if (fuzzyMatch == null)
 						{
 							fuzzyMatch = new NextItem(bankItem, itemQuantityStillMissing, true);
@@ -406,6 +620,13 @@ class QuickWithdrawOverlay extends Overlay
 
 			if (fuzzyMatch != null)
 			{
+				final int chosenId = itemManager.canonicalize(fuzzyMatch.bankItem.getId());
+				if (isDifferentPotionDosage(setupItem.getId(), chosenId))
+				{
+					isDisplayingDifferentDose = true;
+					blockedReason = "Using " + itemManager.getItemComposition(chosenId).getName()
+						+ " instead of " + itemManager.getItemComposition(setupItem.getId()).getName() + ".";
+				}
 				return fuzzyMatch;
 			}
 
@@ -425,11 +646,19 @@ class QuickWithdrawOverlay extends Overlay
 						&& !bankItemIdsWithWithdrawAllClicks.contains(bankItem.getId())
 						&& isDifferentPotionDosage(setupItem.getId(), bankItem.getId()))
 				{
-					potionDosageMismatch = true;
+					isMismatchedPotionDosage = true;
+					blockedReason = "Required " + itemManager.getItemComposition(setupItem.getId()).getName()
+						+ "; available " + itemManager.getItemComposition(bankItem.getId()).getName()
+						+ ". Enable Allow different potion doses, decant, or obtain the required dose.";
 					break;
 				}
 			}
 
+			if (blockedReason.isEmpty())
+			{
+				blockedReason = "Missing " + itemManager.getItemComposition(setupItem.getId()).getName()
+					+ ". Check the bank or potion storage.";
+			}
 			// detects shortfall even if withdraw-all previously not clicked (or bank has been closed/reopened)
 			return new NextItem(new Item(setupItem.getId(), 0), itemQuantityStillMissing);
 		}
@@ -440,18 +669,18 @@ class QuickWithdrawOverlay extends Overlay
 	{
 		private final Item bankItem;
 		private final int quantityNeeded;
-		private final boolean alternative;
+		private final boolean isVariant;
 
 		private NextItem(Item bankItem, int quantityNeeded)
 		{
 			this(bankItem, quantityNeeded, false);
 		}
 
-		private NextItem(Item bankItem, int quantityNeeded, boolean alternative)
+		private NextItem(Item bankItem, int quantityNeeded, boolean allowVariant)
 		{
 			this.bankItem = bankItem;
 			this.quantityNeeded = quantityNeeded;
-			this.alternative = alternative;
+			this.isVariant = allowVariant;
 		}
 	}
 
@@ -486,7 +715,7 @@ class QuickWithdrawOverlay extends Overlay
 			{
 				if (withdrawal.gear)
 				{
-					withdrawalPhase = Phase.GEAR;
+					currentWithdrawalPhase = Phase.GEAR;
 					equipCooldownEndsAtNanos = 0;
 				}
 				bankItemIdsWithWithdrawAllClicks.removeIf(bankId -> itemManager.canonicalize(bankId) == id);
@@ -572,9 +801,9 @@ class QuickWithdrawOverlay extends Overlay
 
 	private static boolean isMatchingItem(InventorySetupsItem setupItem, int id)
 	{
-		if (setupItem.preferredId > 0)
+		if (setupItem.matchingItemIds != null)
 		{
-			return setupItem.preferredId == id;
+			return setupItem.getId() == id || setupItem.matchingItemIds.contains(id);
 		}
 		return setupItem.getId() == id || setupItem.isFuzzy() && id > 0
 			&& ItemVariationMapping.map(setupItem.getId()) == ItemVariationMapping.map(id);
@@ -609,13 +838,13 @@ class QuickWithdrawOverlay extends Overlay
 		{
 			return;
 		}
-		if (withdrawalPhase == Phase.EQUIP_COOLDOWN || blockClicksUntilTileUpdates || withdrawXLockedUntilTick != 0
+		if (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN || blockClicksUntilTileUpdates || withdrawXLockedUntilTick != 0
 			|| displayedItemBankQuantity == 0 || widget.getItemId() <= 0 || itemManager.canonicalize(widget.getItemId()) != displayedItemId)
 		{
 			event.consume();
 			return;
 		}
-		if (withdrawalPhase == Phase.INVENTORY && !isGearEquipped())
+		if (currentWithdrawalPhase == Phase.INVENTORY && !isGearEquipped())
 		{
 			event.consume();
 			return;
@@ -648,7 +877,7 @@ class QuickWithdrawOverlay extends Overlay
 		pending.stackable = itemManager.getItemComposition(displayedBankItemId).isStackable();
 		pending.reservedSlots = pending.stackable ? 1 : Math.min(
 			pending.quantity, new InventorySpace(readInventoryItems(), itemManager::canonicalize).freeSlots());
-		pending.gear = withdrawalPhase == Phase.GEAR;
+		pending.gear = currentWithdrawalPhase == Phase.GEAR;
 		// Let the bank handle the click before we replace the item in the tile.
 		final InventorySetup clickedSetup = setup;
 		final BankTagsPlugin clickedBank = overlayBankTags;
@@ -689,12 +918,12 @@ class QuickWithdrawOverlay extends Overlay
 
 	private boolean isActive()
 	{
-		return layoutWithTile != null && overlayBankTags.getActiveLayout() == layoutWithTile;
+		return temporaryBankLayout != null && overlayBankTags.getActiveLayout() == temporaryBankLayout;
 	}
 
 	private boolean hasCurrentLayout()
 	{
-		return overlayBankTags != null && (isActive() || (layoutWithTile == null && overlayBankTags.getActiveLayout() == original));
+		return overlayBankTags != null && (isActive() || (temporaryBankLayout == null && overlayBankTags.getActiveLayout() == original));
 	}
 
 	private void restoreLayout()
@@ -708,7 +937,7 @@ class QuickWithdrawOverlay extends Overlay
 				bankSearch.layoutBank();
 			}
 		}
-		layoutWithTile = null;
+		temporaryBankLayout = null;
 	}
 
 	void clear()
@@ -725,10 +954,12 @@ class QuickWithdrawOverlay extends Overlay
 		withdrawXLockedUntilTick = 0;
 		blockClicksUntilTileUpdates = false;
 		pendingWithdrawals.clear();
-		withdrawalPhase = Phase.GEAR;
+		currentWithdrawalPhase = Phase.GEAR;
 		equipCooldownEndsAtNanos = 0;
-		potionDosageMismatch = false;
-		displayedAlternative = false;
+		isMismatchedPotionDosage = false;
+		isDisplayingDifferentDose = false;
+		blockedReason = "";
+		isDisplayingVariant = false;
 	}
 
 	static int findFreeSlot(Layout layout, int visibleRows)
@@ -803,69 +1034,30 @@ class QuickWithdrawOverlay extends Overlay
 
 	private Item[] getAvailableBankItems(ItemContainer bank)
 	{
-		final List<Item> items = bank == null ? new ArrayList<>() : new ArrayList<>(Arrays.asList(bank.getItems()));
-		final Set<Integer> addedIds = new HashSet<>();
-		for (Item item : items)
-		{
-			if (item != null)
-			{
-				addedIds.add(item.getId());
-			}
-		}
-		final Widget[] containers = {client.getWidget(InterfaceID.Bankmain.ITEMS),
-			client.getWidget(InterfaceID.Bankmain.BANKTAGS_DISPLAY_ITEMS)};
-		for (Widget container : containers)
-		{
-			if (container == null || container.isHidden() || container.getChildren() == null)
-			{
-				continue;
-			}
-			for (Widget widget : container.getChildren())
-			{
-				if (widget != null && !widget.isHidden() && widget.getItemId() > 0
-					&& widget.getItemQuantity() > 0 && addedIds.add(widget.getItemId()))
-				{
-					items.add(new Item(widget.getItemId(), widget.getItemQuantity()));
-				}
-			}
-		}
-		items.removeIf(java.util.Objects::isNull);
-		return items.toArray(new Item[0]);
+		// Layout widgets can also represent potion storage. Keep them out of
+		// the bank search so real bank items always take priority.
+		return bank == null ? new Item[0] : bank.getItems().clone();
 	}
 
 	private boolean isDifferentPotionDosage(int requiredId, int availableId)
 	{
-		if (requiredId == availableId || availableId == 229)
+		if (requiredId == availableId)
 		{
 			return false;
 		}
 
-		for (int enumId : client.getEnum(EnumID.POTIONSTORE_POTIONS).getIntVals())
-		{
-			final int[] variants = client.getEnum(enumId).getIntVals();
-
-			boolean requiredFound = false;
-			boolean availableFound = false;
-
-			for (int id : variants)
-			{
-				requiredFound |= id == requiredId;
-				availableFound |= id == availableId;
-			}
-
-			if (requiredFound && availableFound)
-			{
-				return true;
-			}
-		}
-
-		return false;
+		final String requiredName = itemManager.getItemComposition(requiredId).getName();
+		final String availableName = itemManager.getItemComposition(availableId).getName();
+		final int requiredDose = getNumberOfDoses(requiredName);
+		final int availableDose = getNumberOfDoses(availableName);
+		return requiredDose > 0 && availableDose > 0 && requiredDose != availableDose
+			&& potionNameWithoutDose(requiredName).equalsIgnoreCase(potionNameWithoutDose(availableName));
 	}
 
 	@Override
 	public Dimension render(Graphics2D graphics)
 	{
-		final Rectangle cell = isActive() || (withdrawalPhase == Phase.EQUIP_COOLDOWN && hasCurrentLayout())
+		final Rectangle cell = isActive() || (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN && hasCurrentLayout())
 			? tileBounds() : null;
 
 		if (cell == null)
@@ -873,11 +1065,20 @@ class QuickWithdrawOverlay extends Overlay
 			return null;
 		}
 
-		if ( withdrawalPhase == Phase.EQUIP_COOLDOWN) {
+		if ( currentWithdrawalPhase == Phase.EQUIP_COOLDOWN) {
 			drawCooldown(graphics, cell);
 		}
 		else if ( displayedItemId > 0)
 		{
+			final net.runelite.api.Point mouse = client.getMouseCanvasPosition();
+			if (mouse != null && cell.contains(mouse.getX(), mouse.getY()) && displayedRequestedId > 0)
+			{
+				final String requested = itemManager.getItemComposition(displayedRequestedId).getName();
+				final String selected = itemManager.getItemComposition(displayedItemId).getName();
+				tooltipManager.add(new Tooltip("Requested: " + requested + " (" + displayedRequestedId + ")"
+					+ "<br>Selected: " + selected + " (" + displayedItemId + ")"
+					+ "<br>Available: " + displayedItemBankQuantity));
+			}
 			final Item[] inventory = readInventoryItems();
 			if (displayedItemBankQuantity > 0 && inventory != null
 				&& !projectedSpace(inventory).canReceive(displayedItemId,
@@ -892,7 +1093,7 @@ class QuickWithdrawOverlay extends Overlay
 				return null;
 			}
 			final boolean shortfall = displayedItemBankQuantity == 0;
-			final boolean blocked = withdrawalPhase == Phase.INVENTORY && !isGearEquipped();
+			final boolean blocked = currentWithdrawalPhase == Phase.INVENTORY && !isGearEquipped();
 
 			if (shortfall || blocked)
 			{
@@ -908,22 +1109,17 @@ class QuickWithdrawOverlay extends Overlay
 			graphics.drawRect(cell.x, cell.y, cell.width - 1, cell.height - 1);
 			graphics.setFont(FontManager.getRunescapeSmallFont());
 
-			if (!blocked)
-			{
-				drawShadowedString(graphics, Integer.toString(itemQuantityNeeded),
-						cell.x + 2, cell.y + cell.height - 3);
-			}
-
-			if (blocked || shortfall || displayedAlternative)
+			// The setup API provides item IDs, so the tile does not display a withdrawal count.
+			if (blocked || shortfall || isDisplayingVariant || isDisplayingDifferentDose)
 			{
 				final String warning = blocked ? "Equip Gear First!"
-						: shortfall ? (potionDosageMismatch ? "Change Potion Dosage!" : "Insufficient Stock!")
-						: "Variant";
+						: shortfall ? (isMismatchedPotionDosage ? "Dose mismatch" : "Insufficient Stock!")
+						: isDisplayingDifferentDose ? "Dose variant" : "Variant";
 				final int textWidth = graphics.getFontMetrics().stringWidth(warning);
 
 				drawShadowedString(graphics, warning,
 						cell.x + (cell.width - textWidth) / 2,
-						cell.y + cell.height + 8);
+						cell.y + cell.height + 10);
 			}
 		}
 
@@ -1094,8 +1290,8 @@ class QuickWithdrawOverlay extends Overlay
 			return;
 		}
 		refresh(originalSetup, bankTags);
-		debugState(readEquippedItems(), readInventoryItems(), withdrawalPhase.name(), unequippedGearId);
-		reportStatus("");
+		debugState(readEquippedItems(), readInventoryItems(), currentWithdrawalPhase.name(), unequippedGearId);
+		reportStatus(blockedReason);
 	}
 
 	// Setup IDs can refer to worn versions, such as Boots of lightness (89).
@@ -1128,7 +1324,8 @@ class QuickWithdrawOverlay extends Overlay
 	{
 		private final int id;
 		private final boolean fuzzy;
-		private int preferredId = -1;
+		private int nextBankItemId = -1;
+		private Set<Integer> matchingItemIds;
 
 		InventorySetupsItem(int id, boolean fuzzy)
 		{
@@ -1248,6 +1445,10 @@ class QuickWithdrawOverlay extends Overlay
 			+ " bagSource=" + bagSource + " wornSource=" + wornSource
 				+ " freeSlots=" + freeSlots + " projectedFreeSlots=" + projectedFreeSlots
 			+ " phase=" + phase + " missingGearId=" + missingGear
+			+ " requestedId=" + displayedRequestedId + " selectedId=" + displayedItemId
+			+ " selectedQuantity=" + displayedItemBankQuantity
+			+ " allowDifferentDoses=" + config.allowDifferentPotionDoses()
+			+ " status=" + blockedReason
 			+ " setupGear=" + setupGear + " worn=" + itemIdsAsString(equippedGear)
 			+ " bag=" + itemIdsAsString(inventoryItems) + " pending=" + pendingWithdrawals.keySet();
 		if (!state.equals(lastDebugState))

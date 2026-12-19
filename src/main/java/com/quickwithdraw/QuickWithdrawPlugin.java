@@ -83,7 +83,8 @@ public class QuickWithdrawPlugin extends Plugin
 	@Subscribe
 	public void onConfigChanged(ConfigChanged event)
 	{
-		if ("quickwithdraw".equals(event.getGroup()) && "fuzzyMatching".equals(event.getKey()))
+		if ("quickwithdraw".equals(event.getGroup()) && ("fuzzyMatching".equals(event.getKey()) || "customVariants".equals(event.getKey())
+			|| "allowDifferentPotionDoses".equals(event.getKey())))
 		{
 			clientThread.invokeLater(() ->
 			{
