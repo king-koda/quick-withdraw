@@ -1,6 +1,5 @@
 package com.quickwithdraw;
 
-import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
@@ -33,11 +32,9 @@ import net.runelite.client.plugins.bank.BankSearch;
 import net.runelite.client.plugins.banktags.BankTagsPlugin;
 import net.runelite.client.plugins.banktags.BankTagsService;
 import net.runelite.client.plugins.banktags.tabs.Layout;
-import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayPosition;
-import net.runelite.client.ui.overlay.tooltip.Tooltip;
 import net.runelite.client.ui.overlay.tooltip.TooltipManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,12 +43,7 @@ import org.slf4j.LoggerFactory;
 /** A temporary bank layout cell backed by RuneLite's normal withdraw menu. */
 class QuickWithdrawOverlay extends Overlay
 {
-	private static final int COLUMNS = BankTagsPlugin.BANK_ITEMS_PER_ROW;
-	private static final int STEP_Y = BankTagsPlugin.BANK_ITEM_HEIGHT + BankTagsPlugin.BANK_ITEM_Y_PADDING;
 	private static final int UNKNOWN_AMOUNT_RETRY_TICKS = 5;
-	private static final Color BORDER = new Color(136, 220, 115);
-	private static final Color SHORTFALL_BORDER = new Color(240, 113, 100);
-	private static final Color COOLDOWN_COLOR = new Color(255, 200, 107);
 
 	private enum Phase
 	{
@@ -64,7 +56,7 @@ class QuickWithdrawOverlay extends Overlay
 	private final ItemManager itemManager;
 	private final QuickWithdrawConfig config;
 	private QuickWithdrawItemResolver itemResolver;
-	private final TooltipManager tooltipManager;
+	private final QuickWithdrawTile tile;
 	private InventorySetup setup;
 	private BankTagsPlugin overlayBankTags;
 	private Layout original;
@@ -98,7 +90,7 @@ class QuickWithdrawOverlay extends Overlay
 		this.itemManager = itemManager;
 		this.config = config;
 		reloadItemResolver();
-		this.tooltipManager = tooltipManager;
+		this.tile = new QuickWithdrawTile(client, itemManager, tooltipManager);
 		setPosition(OverlayPosition.DYNAMIC);
 		setLayer(OverlayLayer.ABOVE_WIDGETS);
 	}
@@ -130,7 +122,7 @@ class QuickWithdrawOverlay extends Overlay
 			overlayBankTags = tags;
 			original = tags.getActiveLayout();
 			originalOptions = tags.getOptions();
-			quickWithdrawSlot = findFreeSlot(original, (bank.getHeight() + BankTagsPlugin.BANK_ITEM_Y_PADDING) / STEP_Y);
+			quickWithdrawSlot = QuickWithdrawTile.findFreeSlot(original, (bank.getHeight() + BankTagsPlugin.BANK_ITEM_Y_PADDING) / QuickWithdrawTile.STEP_Y);
 		}
 
 		final int previousItemId = displayedItemId;
@@ -445,7 +437,7 @@ class QuickWithdrawOverlay extends Overlay
 			return false;
 		}
 		final Widget widget = event.getWidget();
-		final Rectangle bounds = tileBounds();
+		final Rectangle bounds = tile.bounds(quickWithdrawSlot);
 		return widget != null && widget.getBounds() != null && bounds != null
 			&& (event.getParam1() == InterfaceID.Bankmain.ITEMS
 				|| event.getParam1() == InterfaceID.Bankmain.BANKTAGS_DISPLAY_ITEMS)
@@ -459,7 +451,7 @@ class QuickWithdrawOverlay extends Overlay
 			return;
 		}
 		final Widget widget = event.getWidget();
-		final Rectangle bounds = tileBounds();
+		final Rectangle bounds = tile.bounds(quickWithdrawSlot);
 		if (widget == null || bounds == null || (event.getParam1() != InterfaceID.Bankmain.ITEMS
 			&& event.getParam1() != InterfaceID.Bankmain.BANKTAGS_DISPLAY_ITEMS)
 			|| !bounds.contains(widget.getBounds().getCenterX(), widget.getBounds().getCenterY()))
@@ -590,76 +582,6 @@ class QuickWithdrawOverlay extends Overlay
 		isDisplayingVariant = false;
 	}
 
-	static int findFreeSlot(Layout layout, int visibleRows)
-	{
-		for (int index = visibleRows * COLUMNS - 1; index >= 0; index--)
-		{
-			if (layout.getItemAtPos(index) < 0)
-			{
-				return index;
-			}
-		}
-		int last = layout.size() - 1;
-		while (last >= 0 && layout.getItemAtPos(last) < 0)
-		{
-			last--;
-		}
-		return (last / COLUMNS + 2) * COLUMNS - 1;
-	}
-
-	private Rectangle tileBounds()
-	{
-		final Widget bank = client.getWidget(InterfaceID.Bankmain.ITEMS);
-		if (bank == null || bank.isHidden())
-		{
-			return null;
-		}
-		final Rectangle area = bank.getBounds();
-		final int x = area.x + BankTagsPlugin.BANK_ITEM_START_X
-			+ quickWithdrawSlot % COLUMNS * (BankTagsPlugin.BANK_ITEM_WIDTH + BankTagsPlugin.BANK_ITEM_X_PADDING);
-		final int y = area.y + BankTagsPlugin.BANK_ITEM_START_Y + quickWithdrawSlot / COLUMNS * STEP_Y - bank.getScrollY();
-		final Rectangle cell = new Rectangle(x, y, BankTagsPlugin.BANK_ITEM_WIDTH, BankTagsPlugin.BANK_ITEM_HEIGHT);
-		return area.contains(cell) ? cell : null;
-	}
-
-	static long cooldownSecondsRemaining(long deadline, long now)
-	{
-		final long nanosRemaining = Math.max(0, deadline - now);
-		return (nanosRemaining + TimeUnit.SECONDS.toNanos(1) - 1) / TimeUnit.SECONDS.toNanos(1);
-	}
-
-	private void drawCooldown(Graphics2D graphics, Rectangle cell)
-	{
-		graphics.setColor(new Color(45, 37, 28));
-		graphics.fillRect(cell.x, cell.y, cell.width, cell.height);
-		graphics.setColor(COOLDOWN_COLOR);
-		graphics.drawRect(cell.x, cell.y, cell.width - 1, cell.height - 1);
-		graphics.setFont(FontManager.getRunescapeSmallFont());
-		drawShadowedString(graphics, "Equip Gear!", cell.x + 5, cell.y + 12);
-		final long seconds = cooldownSecondsRemaining(equipCooldownEndsAtNanos, System.nanoTime());
-		final String status = seconds > 0 ? seconds + "s"
-			: "unavailable".equals(wornSource) ? "No data" : "Waiting";
-		drawShadowedString(graphics, status, cell.x + 5, cell.y + 25);
-	}
-
-	private void drawShadowedString(Graphics2D graphics, String text, int x, int y)
-	{
-		final Color foreground = graphics.getColor();
-
-		graphics.setColor(Color.BLACK);
-
-		for (int dx = -1; dx <= 1; dx++)
-		{
-			for (int dy = -1; dy <= 1; dy++)
-			{
-				graphics.drawString(text, x + dx, y + dy);
-			}
-		}
-
-		graphics.setColor(foreground);
-		graphics.drawString(text, x, y);
-	}
-
 	private Item[] getAvailableBankItems(ItemContainer bank)
 	{
 		// Layout widgets can also represent potion storage. Keep them out of
@@ -671,71 +593,31 @@ class QuickWithdrawOverlay extends Overlay
 	public Dimension render(Graphics2D graphics)
 	{
 		final Rectangle cell = isActive() || (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN && hasCurrentLayout())
-			? tileBounds() : null;
-
+			? tile.bounds(quickWithdrawSlot) : null;
 		if (cell == null)
 		{
 			return null;
 		}
-
-		if ( currentWithdrawalPhase == Phase.EQUIP_COOLDOWN) {
-			drawCooldown(graphics, cell);
-		}
-		else if ( displayedItemId > 0)
+		if (currentWithdrawalPhase == Phase.EQUIP_COOLDOWN)
 		{
-			final net.runelite.api.Point mouse = client.getMouseCanvasPosition();
-			if (mouse != null && cell.contains(mouse.getX(), mouse.getY()) && displayedRequestedId > 0)
-			{
-				final String requested = itemManager.getItemComposition(displayedRequestedId).getName();
-				final String selected = itemManager.getItemComposition(displayedItemId).getName();
-				tooltipManager.add(new Tooltip("Requested: " + requested + " (" + displayedRequestedId + ")"
-					+ "<br>Selected: " + selected + " (" + displayedItemId + ")"
-					+ "<br>Available: " + displayedItemBankQuantity));
-			}
+			tile.drawCooldown(graphics, cell, equipCooldownEndsAtNanos, "unavailable".equals(wornSource));
+		}
+		else if (displayedItemId > 0)
+		{
+			tile.drawTooltip(cell, displayedRequestedId, displayedItemId, displayedItemBankQuantity);
 			final Item[] inventory = readInventoryItems();
 			if (displayedItemBankQuantity > 0 && inventory != null
 				&& !projectedSpace(inventory).canReceive(displayedItemId,
 					itemManager.getItemComposition(displayedBankItemId).isStackable()))
 			{
-				graphics.setColor(new Color(45, 37, 28));
-				graphics.fillRect(cell.x, cell.y, cell.width, cell.height);
-				graphics.setColor(SHORTFALL_BORDER);
-				graphics.drawRect(cell.x, cell.y, cell.width - 1, cell.height - 1);
-				graphics.setFont(FontManager.getRunescapeSmallFont());
-				drawShadowedString(graphics, "Full", cell.x + 5, cell.y + 19);
+				tile.drawFull(graphics, cell);
 				return null;
 			}
 			final boolean shortfall = displayedItemBankQuantity == 0;
 			final boolean blocked = currentWithdrawalPhase == Phase.INVENTORY && !isGearEquipped();
-
-			if (shortfall || blocked)
-			{
-				final int imageId = blocked && unequippedGearId > 0
-						? unequippedGearId : displayedItemId;
-
-				graphics.setColor(new Color(45, 37, 28));
-				graphics.fillRect(cell.x, cell.y, cell.width, cell.height);
-				graphics.drawImage(itemManager.getImage(imageId), cell.x, cell.y, null);
-			}
-
-			graphics.setColor(shortfall || blocked ? SHORTFALL_BORDER : BORDER);
-			graphics.drawRect(cell.x, cell.y, cell.width - 1, cell.height - 1);
-			graphics.setFont(FontManager.getRunescapeSmallFont());
-
-			// The setup API provides item IDs, so the tile does not display a withdrawal count.
-			if (blocked || shortfall || isDisplayingVariant || isDisplayingDifferentDose)
-			{
-				final String warning = blocked ? "Equip Gear First!"
-						: shortfall ? (isMismatchedPotionDosage ? "Dose mismatch" : "Insufficient Stock!")
-						: isDisplayingDifferentDose ? "Dose variant" : "Variant";
-				final int textWidth = graphics.getFontMetrics().stringWidth(warning);
-
-				drawShadowedString(graphics, warning,
-						cell.x + (cell.width - textWidth) / 2,
-						cell.y + cell.height + 10);
-			}
+			tile.drawItem(graphics, cell, displayedItemId, unequippedGearId, shortfall, blocked,
+				isMismatchedPotionDosage, isDisplayingVariant, isDisplayingDifferentDose);
 		}
-
 		return null;
 	}
 

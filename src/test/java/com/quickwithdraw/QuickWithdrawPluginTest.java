@@ -212,7 +212,7 @@ public class QuickWithdrawPluginTest
 	{
 		Layout layout = new Layout("test");
 		layout.setItemAtPos(10, 7);
-		assertEquals(15, QuickWithdrawOverlay.findFreeSlot(layout, 2));
+		assertEquals(15, QuickWithdrawTile.findFreeSlot(layout, 2));
 		assertEquals(10, layout.getItemAtPos(7));
 	}
 
