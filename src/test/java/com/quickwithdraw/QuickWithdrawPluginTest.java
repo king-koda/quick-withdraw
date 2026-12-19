@@ -35,32 +35,46 @@ public class QuickWithdrawPluginTest
 		java.util.Set<Integer> available = new java.util.LinkedHashSet<>(List.of(30, 20, 10));
 		java.util.function.IntUnaryOperator variation = id -> id == 20 ? 10 : id;
 		java.util.function.IntFunction<String> name = id -> "Boots";
-		assertEquals(10, QuickWithdrawOverlay.resolveItemId(10, available, true, variation, name));
+		assertEquals(10, QuickWithdrawItemResolver.resolveItemId(10, available, true, variation, name));
 		available.remove(10);
-		assertEquals(20, QuickWithdrawOverlay.resolveItemId(10, available, true, variation, name));
+		assertEquals(20, QuickWithdrawItemResolver.resolveItemId(10, available, true, variation, name));
 		available.remove(20);
-		assertEquals(30, QuickWithdrawOverlay.resolveItemId(10, available, true, variation, name));
+		assertEquals(30, QuickWithdrawItemResolver.resolveItemId(10, available, true, variation, name));
 		available.add(40);
-		assertEquals(10, QuickWithdrawOverlay.resolveItemId(10, available, true, variation, name));
-		assertEquals(10, QuickWithdrawOverlay.resolveItemId(10, java.util.Set.of(20), false, variation, name));
+		assertEquals(10, QuickWithdrawItemResolver.resolveItemId(10, available, true, variation, name));
+		assertEquals(10, QuickWithdrawItemResolver.resolveItemId(10, java.util.Set.of(20), false, variation, name));
 	}
 
 	@Test
 	public void configuredVariantsAreDirectionalAndOptional()
 	{
-		java.util.Map<Integer, List<Integer>> allowed = QuickWithdrawOverlay.parseCustomVariants(
+		java.util.Map<Integer, List<Integer>> allowed = QuickWithdrawItemResolver.parseCustomVariants(
 			"10,20\n10,30\r\n40:50\ninvalid\n-1,2");
 		assertEquals(List.of(20, 30), allowed.get(10));
 		assertEquals(List.of(50), allowed.get(40));
 		assertFalse(allowed.containsKey(20));
-		assertEquals(20, QuickWithdrawOverlay.resolveItemId(10, java.util.Set.of(20), true,
+		assertEquals(20, QuickWithdrawItemResolver.resolveItemId(10, java.util.Set.of(20), true,
 			id -> id, id -> "Item", allowed.get(10)));
-		assertEquals(20, QuickWithdrawOverlay.resolveItemId(10, java.util.Set.of(20), false,
+		assertEquals(20, QuickWithdrawItemResolver.resolveItemId(10, java.util.Set.of(20), false,
 			id -> id, id -> "Potion(1)", allowed.get(10)));
-		assertEquals(10, QuickWithdrawOverlay.resolveItemId(10, java.util.Set.of(20), false,
+		assertEquals(10, QuickWithdrawItemResolver.resolveItemId(10, java.util.Set.of(20), false,
 			id -> id, id -> "Item", List.of()));
-		assertEquals(10, QuickWithdrawOverlay.resolveItemId(10, java.util.Set.of(10, 20), true,
+		assertEquals(10, QuickWithdrawItemResolver.resolveItemId(10, java.util.Set.of(10, 20), true,
 			id -> id, id -> "Item", allowed.get(10)));
+	}
+
+	@Test
+	public void nonPotionVariantsDoNotReadCandidateDoses()
+	{
+		java.util.function.IntFunction<String> name = id -> {
+			if (id != 10)
+			{
+				throw new AssertionError("Non-potion variant should not need a dose lookup");
+			}
+			return "Boots";
+		};
+		assertEquals(20, QuickWithdrawItemResolver.resolveItemId(10, java.util.Set.of(20), true,
+			id -> 10, name));
 	}
 
 	@Test
@@ -76,11 +90,11 @@ public class QuickWithdrawPluginTest
 			}
 		};
 		java.util.function.IntUnaryOperator variation = id -> 10;
-		assertEquals(10, QuickWithdrawOverlay.resolveItemId(10, java.util.Set.of(20, 30), true, variation, name));
-		assertEquals(40, QuickWithdrawOverlay.resolveItemId(10, java.util.Set.of(20, 30, 40), true, variation, name));
-		assertEquals(10, QuickWithdrawOverlay.resolveItemId(10, java.util.Set.of(40), false, variation, name));
-		assertEquals(4, QuickWithdrawOverlay.getNumberOfDoses("Prayer potion(4)"));
-		assertEquals(-1, QuickWithdrawOverlay.getNumberOfDoses("Boots"));
+		assertEquals(10, QuickWithdrawItemResolver.resolveItemId(10, java.util.Set.of(20, 30), true, variation, name));
+		assertEquals(40, QuickWithdrawItemResolver.resolveItemId(10, java.util.Set.of(20, 30, 40), true, variation, name));
+		assertEquals(10, QuickWithdrawItemResolver.resolveItemId(10, java.util.Set.of(40), false, variation, name));
+		assertEquals(4, QuickWithdrawItemResolver.getNumberOfDoses("Prayer potion(4)"));
+		assertEquals(-1, QuickWithdrawItemResolver.getNumberOfDoses("Boots"));
 	}
 
 	@Test

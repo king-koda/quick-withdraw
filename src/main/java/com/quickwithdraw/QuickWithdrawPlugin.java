@@ -88,6 +88,10 @@ public class QuickWithdrawPlugin extends Plugin
 		{
 			clientThread.invokeLater(() ->
 			{
+				if ("customVariants".equals(event.getKey()))
+				{
+					overlay.reloadItemResolver();
+				}
 				overlay.clearGuide();
 				refreshGuide();
 			});
