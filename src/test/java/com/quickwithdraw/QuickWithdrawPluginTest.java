@@ -2,7 +2,6 @@ package com.quickwithdraw;
 
 import com.quickwithdraw.QuickWithdrawOverlay.InventorySetup;
 import com.quickwithdraw.QuickWithdrawOverlay.InventorySpace;
-import com.quickwithdraw.QuickWithdrawOverlay.InventorySetupsItem;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -19,8 +18,8 @@ public class QuickWithdrawPluginTest
 	@Test
 	public void inventoryRequiresConfirmedEquipment()
 	{
-		List<InventorySetupsItem> gear = List.of(new InventorySetupsItem(10, false),
-			new InventorySetupsItem(20, false));
+		List<QuickWithdrawItem> gear = List.of(new QuickWithdrawItem(10, false),
+			new QuickWithdrawItem(20, false));
 		assertFalse(QuickWithdrawOverlay.canAdvanceToInventory(gear, false, new Item[2], id -> id));
 		assertFalse(QuickWithdrawOverlay.canAdvanceToInventory(gear, true,
 			new Item[]{new Item(10, 1), null}, id -> id));
@@ -61,6 +60,29 @@ public class QuickWithdrawPluginTest
 			id -> id, id -> "Item", List.of()));
 		assertEquals(10, QuickWithdrawItemResolver.resolveItemId(10, java.util.Set.of(10, 20), true,
 			id -> id, id -> "Item", allowed.get(10)));
+	}
+
+	@Test
+	public void cachesMatchingCandidatesUntilCleared()
+	{
+		QuickWithdrawItemResolver resolver = new QuickWithdrawItemResolver("", id -> id);
+		java.util.concurrent.atomic.AtomicInteger variationLookups = new java.util.concurrent.atomic.AtomicInteger();
+		java.util.function.IntUnaryOperator variation = id -> {
+			variationLookups.incrementAndGet();
+			return 10;
+		};
+		java.util.function.IntFunction<String> name = id -> "Boots";
+		assertEquals(java.util.Set.of(20), resolver.findMatchingItemIds(10, java.util.Set.of(20), true, variation, name, false));
+		int firstLookups = variationLookups.get();
+		assertTrue(firstLookups > 0);
+		assertEquals(java.util.Set.of(20), resolver.findMatchingItemIds(10, java.util.Set.of(20), true, variation, name, false));
+		assertEquals(firstLookups, variationLookups.get());
+		assertEquals(java.util.Set.of(20, 30), resolver.findMatchingItemIds(10, java.util.Set.of(20, 30), true, variation, name, false));
+		int expandedLookups = variationLookups.get();
+		assertTrue(expandedLookups > firstLookups);
+		resolver.clearCachedMatches();
+		resolver.findMatchingItemIds(10, java.util.Set.of(20, 30), true, variation, name, false);
+		assertTrue(variationLookups.get() > expandedLookups);
 	}
 
 	@Test
@@ -125,11 +147,11 @@ public class QuickWithdrawPluginTest
 	@Test
 	public void fuzzyMatchingIsOptional()
 	{
-		List<InventorySetupsItem> gear = List.of(new InventorySetupsItem(2434, true));
+		List<QuickWithdrawItem> gear = List.of(new QuickWithdrawItem(2434, true));
 		Item[] worn = {new Item(139, 1)};
 		assertTrue(QuickWithdrawOverlay.hasAllGearEquipped(gear, worn, id -> id));
 		assertFalse(QuickWithdrawOverlay.hasAllGearEquipped(
-			List.of(new InventorySetupsItem(2434, false)), worn, id -> id));
+			List.of(new QuickWithdrawItem(2434, false)), worn, id -> id));
 	}
 
 	@Test

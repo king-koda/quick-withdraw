@@ -196,7 +196,7 @@ class QuickWithdrawOverlay extends Overlay
 
 		final int tileItemId = itemManager.canonicalize(tile.getItemId());
 		final int resolvedItemId = itemResolver.resolveItemId(requestedId, Set.of(tileItemId), config.fuzzyMatching(),
-			ItemVariationMapping::map, id -> itemManager.getItemComposition(id).getName(), config.allowDifferentPotionDoses());
+			ItemVariationMapping::map, itemId -> itemManager.getItemComposition(itemId).getName(), config.allowDifferentPotionDoses());
 		if (resolvedItemId != tileItemId)
 		{
 			return;
@@ -207,7 +207,7 @@ class QuickWithdrawOverlay extends Overlay
 		displayedItemBankQuantity = tile.getItemQuantity();
 		isMismatchedPotionDosage = false;
 		isDisplayingVariant = tileItemId != requestedId;
-		isDisplayingDifferentDose = QuickWithdrawItemResolver.isDifferentPotionDosage(requestedId, tileItemId, id -> itemManager.getItemComposition(id).getName());
+		isDisplayingDifferentDose = QuickWithdrawItemResolver.isDifferentPotionDosage(requestedId, tileItemId, itemId -> itemManager.getItemComposition(itemId).getName());
 		blockedReason = isDisplayingDifferentDose
 			? "Using " + itemManager.getItemComposition(tileItemId).getName()
 				+ " instead of " + itemManager.getItemComposition(requestedId).getName() + "."
@@ -247,7 +247,7 @@ class QuickWithdrawOverlay extends Overlay
 			// A piece may have been deposited after the guide moved to inventory.
 			final Map<Integer, Integer> bag = new HashMap<>(inventory);
 			final Map<Integer, Integer> worn = new HashMap<>(equipment);
-			for (InventorySetupsItem gear : setup.getEquipment())
+			for (QuickWithdrawItem gear : setup.getEquipment())
 			{
 				if (QuickWithdrawItemResolver.countMissingQuantity(gear, bag, worn) > 0)
 				{
@@ -279,7 +279,7 @@ class QuickWithdrawOverlay extends Overlay
 		else
 		{
 			// Reserve gear carried in the bag before looking for inventory items.
-			for (InventorySetupsItem gear : setup.getEquipment())
+			for (QuickWithdrawItem gear : setup.getEquipment())
 			{
 				QuickWithdrawItemResolver.countMissingQuantity(gear, inventory, equipment);
 			}
@@ -321,7 +321,7 @@ class QuickWithdrawOverlay extends Overlay
 			equipment, itemManager::canonicalize);
 	}
 
-	static boolean canAdvanceToInventory(List<InventorySetupsItem> gear, boolean equipmentAvailable,
+	static boolean canAdvanceToInventory(List<QuickWithdrawItem> gear, boolean equipmentAvailable,
 		Item[] equipment, IntUnaryOperator canonicalize)
 	{
 		if (gear.stream().noneMatch(item -> item.getId() > 0))
@@ -331,17 +331,17 @@ class QuickWithdrawOverlay extends Overlay
 		return equipmentAvailable && equipment != null && hasAllGearEquipped(gear, equipment, canonicalize);
 	}
 
-	static boolean hasAllGearEquipped(List<InventorySetupsItem> gearToEquipList,
+	static boolean hasAllGearEquipped(List<QuickWithdrawItem> gearToEquipList,
 									  Item[] equippedGear, IntUnaryOperator canonicalize)
 	{
 		return findUnequippedGear(gearToEquipList, equippedGear, canonicalize) == -1;
 	}
 
-	static int findUnequippedGear(List<InventorySetupsItem> gearToEquipList, Item[] equippedGear, IntUnaryOperator canonicalize)
+	static int findUnequippedGear(List<QuickWithdrawItem> gearToEquipList, Item[] equippedGear, IntUnaryOperator canonicalize)
 	{
 		for (int x = 0; x < gearToEquipList.size(); x++)
 		{
-			final InventorySetupsItem gearToEquip = gearToEquipList.get(x);
+			final QuickWithdrawItem gearToEquip = gearToEquipList.get(x);
 
 			if (gearToEquip.getId() <= 0)
 			{
@@ -351,7 +351,7 @@ class QuickWithdrawOverlay extends Overlay
 			final Item item = x < equippedGear.length ? equippedGear[x] : null;
 
 			if (item == null || item.getId() <= 0 || item.getQuantity() < Math.max(1, gearToEquip.getQuantity())
-				|| !QuickWithdrawItemResolver.isMatchingItem(gearToEquip, canonicalize.applyAsInt(item.getId())))
+				|| !gearToEquip.matches(canonicalize.applyAsInt(item.getId())))
 			{
 				return gearToEquip.getId();
 			}
@@ -364,9 +364,9 @@ class QuickWithdrawOverlay extends Overlay
 	{
 		pendingWithdrawals.entrySet().removeIf(entry ->
 		{
-			final int id = entry.getKey();
+			final int withdrawalItemId = entry.getKey();
 			final ExpectedWithdrawal withdrawal = entry.getValue();
-			final int observed = inventory.getOrDefault(id, 0) + equipment.getOrDefault(id, 0);
+			final int observed = inventory.getOrDefault(withdrawalItemId, 0) + equipment.getOrDefault(withdrawalItemId, 0);
 			withdrawal.confirm(observed);
 			if (withdrawal.quantity == 0)
 			{
@@ -379,10 +379,10 @@ class QuickWithdrawOverlay extends Overlay
 					currentWithdrawalPhase = Phase.GEAR;
 					equipCooldownEndsAtNanos = 0;
 				}
-				bankItemIdsWithWithdrawAllClicks.removeIf(bankId -> itemManager.canonicalize(bankId) == id);
+				bankItemIdsWithWithdrawAllClicks.removeIf(bankId -> itemManager.canonicalize(bankId) == withdrawalItemId);
 				return true;
 			}
-			inventory.merge(id, withdrawal.quantity, Integer::sum);
+			inventory.merge(withdrawalItemId, withdrawal.quantity, Integer::sum);
 			return false;
 		});
 	}
@@ -489,19 +489,19 @@ class QuickWithdrawOverlay extends Overlay
 			bankItemIdsWithWithdrawAllClicks.add(displayedBankItemId);
 		}
 		blockClicksUntilTileUpdates = true;
-		final int id = displayedItemId;
-		final int observed = counts(InventoryID.INV).getOrDefault(id, 0)
-			+ counts(InventoryID.WORN).getOrDefault(id, 0);
-		final ExpectedWithdrawal previous = pendingWithdrawals.get(id);
+		final int withdrawalItemId = displayedItemId;
+		final int observed = counts(InventoryID.INV).getOrDefault(withdrawalItemId, 0)
+			+ counts(InventoryID.WORN).getOrDefault(withdrawalItemId, 0);
+		final ExpectedWithdrawal previous = pendingWithdrawals.get(withdrawalItemId);
 		if (previous != null)
 		{
 			previous.confirm(observed);
 		}
-		pendingWithdrawals.put(id, new ExpectedWithdrawal(
+		pendingWithdrawals.put(withdrawalItemId, new ExpectedWithdrawal(
 				observed,
 				quantity + (previous == null ? 0 : previous.quantity)
 		));
-		final ExpectedWithdrawal pending = pendingWithdrawals.get(id);
+		final ExpectedWithdrawal pending = pendingWithdrawals.get(withdrawalItemId);
 		pending.stackable = itemManager.getItemComposition(displayedBankItemId).isStackable();
 		pending.reservedSlots = pending.stackable ? 1 : Math.min(
 			pending.quantity, new InventorySpace(readInventoryItems(), itemManager::canonicalize).freeSlots());
@@ -766,12 +766,12 @@ class QuickWithdrawOverlay extends Overlay
 			return Math.max(0, remainingSlots);
 		}
 
-		boolean canReceive(int id, boolean stackable)
+		boolean canReceive(int itemId, boolean stackable)
 		{
-			return remainingSlots > 0 || stackable && occupiedItemIds.contains(id);
+			return remainingSlots > 0 || stackable && occupiedItemIds.contains(itemId);
 		}
 
-		void reserve(int id, boolean stackable, int amount)
+		void reserve(int itemId, boolean stackable, int amount)
 		{
 			if (amount <= 0)
 			{
@@ -779,7 +779,7 @@ class QuickWithdrawOverlay extends Overlay
 			}
 			if (stackable)
 			{
-				if (occupiedItemIds.add(id))
+				if (occupiedItemIds.add(itemId))
 				{
 					remainingSlots--;
 				}
@@ -818,6 +818,7 @@ class QuickWithdrawOverlay extends Overlay
 	{
 		if (!name.equals(setupName) || !gear.equals(setupGear) || !inventory.equals(setupInventory))
 		{
+			itemResolver.clearCachedMatches();
 			clearGuide();
 			setupName = name;
 			setupGear = gear;
@@ -844,6 +845,7 @@ class QuickWithdrawOverlay extends Overlay
 
 	void resetSession()
 	{
+		itemResolver.clearCachedMatches();
 		clearGuide();
 		lastWornItems = null;
 		bagSource = "unavailable";
@@ -910,46 +912,29 @@ class QuickWithdrawOverlay extends Overlay
 	// Setup IDs can refer to worn versions, such as Boots of lightness (89).
 	static List<Integer> canonicalSetupItems(List<Integer> items, IntUnaryOperator canonicalize)
 	{
-		return items.stream().map(id -> id > 0 ? canonicalize.applyAsInt(id) : id)
+		return items.stream().map(itemId -> itemId > 0 ? canonicalize.applyAsInt(itemId) : itemId)
 			.collect(Collectors.toList());
 	}
 
 	static final class InventorySetup
 	{
 		private final String tagName;
-		private final List<InventorySetupsItem> equipment;
-		private final List<InventorySetupsItem> inventory;
+		private final List<QuickWithdrawItem> equipment;
+		private final List<QuickWithdrawItem> inventory;
 
 		InventorySetup(String tagName, List<Integer> equipment, List<Integer> inventory, boolean fuzzy)
 		{
 			this.tagName = tagName;
-			this.equipment = equipment.stream().map(id -> new InventorySetupsItem(id, fuzzy)).collect(Collectors.toList());
-			this.inventory = inventory.stream().map(id -> new InventorySetupsItem(id, fuzzy)).collect(Collectors.toList());
+			this.equipment = equipment.stream().map(itemId -> new QuickWithdrawItem(itemId, fuzzy)).collect(Collectors.toList());
+			this.inventory = inventory.stream().map(itemId -> new QuickWithdrawItem(itemId, fuzzy)).collect(Collectors.toList());
 		}
 
 		String getTagName() { return tagName; }
 		boolean isFilterBank() { return true; }
-		List<InventorySetupsItem> getEquipment() { return equipment; }
-		List<InventorySetupsItem> getInventory() { return inventory; }
+		List<QuickWithdrawItem> getEquipment() { return equipment; }
+		List<QuickWithdrawItem> getInventory() { return inventory; }
 	}
 
-	static final class InventorySetupsItem
-	{
-		private final int id;
-		private final boolean fuzzy;
-		int nextBankItemId = -1;
-		Set<Integer> matchingItemIds;
-
-		InventorySetupsItem(int id, boolean fuzzy)
-		{
-			this.id = id;
-			this.fuzzy = fuzzy;
-		}
-
-		boolean isFuzzy() { return fuzzy; }
-		int getId() { return id; }
-		int getQuantity() { return 1; }
-	}
 
 	private Map<Integer, Integer> countItemsById(Item[] items)
 	{
@@ -1114,10 +1099,10 @@ class QuickWithdrawOverlay extends Overlay
 			return;
 		}
 		final Item[] inventory = readInventoryItems();
-		final int id = itemManager.canonicalize(widgetItemId);
+		final int canonicalItemId = itemManager.canonicalize(widgetItemId);
 		final boolean stackable = composition.isStackable();
 		final InventorySpace space = inventory == null ? null : projectedSpace(inventory);
-		if (space == null || !space.canReceive(id, stackable))
+		if (space == null || !space.canReceive(canonicalItemId, stackable))
 		{
 			event.consume();
 			if (space != null && !capacityNoticeShown)

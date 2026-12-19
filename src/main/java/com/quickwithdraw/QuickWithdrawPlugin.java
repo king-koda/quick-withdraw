@@ -116,14 +116,14 @@ public class QuickWithdrawPlugin extends Plugin
 	@Subscribe
 	public void onItemContainerChanged(ItemContainerChanged event)
 	{
-		final int id = event.getContainerId();
-		if (id == InventoryID.WORN)
+		final int containerId = event.getContainerId();
+		if (containerId == InventoryID.WORN)
 		{
 			overlay.cacheWornItems(event.getItemContainer());
 		}
-		if (id == InventoryID.INV || id == InventoryID.WORN || id == InventoryID.BANK)
+		if (containerId == InventoryID.INV || containerId == InventoryID.WORN || containerId == InventoryID.BANK)
 		{
-			clientThread.invokeLater(() -> overlay.onInventoryUpdated(id == InventoryID.INV || id == InventoryID.WORN));
+			clientThread.invokeLater(() -> overlay.onInventoryUpdated(containerId == InventoryID.INV || containerId == InventoryID.WORN));
 		}
 	}
 
