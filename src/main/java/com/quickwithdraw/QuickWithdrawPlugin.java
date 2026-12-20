@@ -69,24 +69,29 @@ public class QuickWithdrawPlugin extends Plugin
 	private void refreshGuide()
 	{
 		final Map<String, Object> data = new HashMap<>();
-		final List<Integer> gear = new ArrayList<>();
-		final List<Integer> inventory = new ArrayList<>();
-		data.put("equipmentItemIds", gear);
-		data.put("inventoryItemIds", inventory);
+		final List<Integer> setupEquipmentItemIds = new ArrayList<>();
+		final List<Integer> setupInventoryItemIds = new ArrayList<>();
+		data.put("equipmentItemIds", setupEquipmentItemIds);
+		data.put("inventoryItemIds", setupInventoryItemIds);
 		data.put("additionalItemIds", new ArrayList<Integer>());
 		eventBus.post(new PluginMessage(SETUP_NAMESPACE, "get-active-setup-contents", data));
-		final String name = data.get("activeSetup") instanceof String ? (String) data.get("activeSetup") : "";
-		overlay.updateSetup(name, gear, inventory);
+		final String inventorySetupName = data.get("activeSetup") instanceof String ? (String) data.get("activeSetup") : "";
+		overlay.updateInventorySetup(inventorySetupName, setupEquipmentItemIds, setupInventoryItemIds);
 		overlay.refreshBankTiles();
 	}
 
 	@Subscribe
 	public void onConfigChanged(ConfigChanged event)
 	{
-		if ("quickwithdraw".equals(event.getGroup()) && "fuzzyMatching".equals(event.getKey()))
+		if ("quickwithdraw".equals(event.getGroup()) && ("fuzzyMatching".equals(event.getKey()) || "customVariants".equals(event.getKey())
+			|| "allowDifferentPotionDoses".equals(event.getKey())))
 		{
 			clientThread.invokeLater(() ->
 			{
+				if ("customVariants".equals(event.getKey()))
+				{
+					overlay.reloadItemResolver();
+				}
 				overlay.clearGuide();
 				refreshGuide();
 			});
@@ -111,14 +116,14 @@ public class QuickWithdrawPlugin extends Plugin
 	@Subscribe
 	public void onItemContainerChanged(ItemContainerChanged event)
 	{
-		final int id = event.getContainerId();
-		if (id == InventoryID.WORN)
+		final int containerId = event.getContainerId();
+		if (containerId == InventoryID.WORN)
 		{
 			overlay.cacheWornItems(event.getItemContainer());
 		}
-		if (id == InventoryID.INV || id == InventoryID.WORN || id == InventoryID.BANK)
+		if (containerId == InventoryID.INV || containerId == InventoryID.WORN || containerId == InventoryID.BANK)
 		{
-			clientThread.invokeLater(() -> overlay.onInventoryUpdated(id == InventoryID.INV || id == InventoryID.WORN));
+			clientThread.invokeLater(() -> overlay.onInventoryUpdated(containerId == InventoryID.INV || containerId == InventoryID.WORN));
 		}
 	}
 
