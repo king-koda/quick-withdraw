@@ -33,18 +33,8 @@ For a persistent issue, enable **Quick Withdraw → Enable debug logging**, repr
 
 With Java 11, run `./gradlew test` for the tests or `./gradlew runClient` to launch the development client. Enable Inventory Setups in that client to test the integration.
 
-## Item variants
+## Item variations
 
-**Allow automatic variants** is enabled by default for new configurations. Quick Withdraw prefers the exact item after RuneLite canonicalization. If unavailable, it tries RuneLite item variations, then a unique exact-name match. The tile labels variants so you can inspect them before clicking.
+**Allow alternative items** is enabled by default for new configurations. Quick Withdraw prefers the exact item after RuneLite canonicalization. If unavailable, it tries RuneLite item variations, then a unique exact-name match. The tile labels alternatives so you can inspect them before clicking.
 
-By default, lower-dose potions are never substituted for the requested dose. If only a different dose is available, the tile shows **Dose mismatch** and a game message identifies the required and available potions. Decant the potion or obtain the required dose to continue. Enable **Allow different potion doses** to select the closest available dose of the same potion. Prefers higher doses. This setting works independently of automatic variants. Turn off **Quick Withdraw → Allow automatic variants** to require exact items for the entire flow. Other variations can have different charges. Existing configurations retain their saved setting. Name matches are skipped when multiple distinct available IDs share that name.
-
-### Custom variants
-
-In **Quick Withdraw → Custom item variants**, enter one `requested ID,variant ID` pair per line. For example, to allow four-dose Sanfew serum when four-dose Relicym's balm is requested, enter:
-
-```text
-4842,10925
-```
-
-For both directions, add `10925,4842` on the next line. Add a reverse pair if you also want Sanfew serum requests to accept the balm. Multiple variants for the same ID are supported and tried in list order. Exact items take priority. Explicit pairs can allow lower doses or different effects, so only add substitutes you intend to use. Turn off **Allow automatic variants** to disable automatic substitutions while keeping your custom exceptions. Clear the custom list as well to require exact items.
+Variations can have different doses or charges. Disable **Allow variations of items** if your setup requires exact items. Existing configurations retain their saved setting. Name matches are skipped when multiple distinct available IDs share that name.
