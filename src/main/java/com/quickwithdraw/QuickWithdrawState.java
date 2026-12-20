@@ -11,6 +11,7 @@ import java.util.function.IntUnaryOperator;
 final class QuickWithdrawState
 {
 	private static final int UNKNOWN_AMOUNT_RETRY_TICKS = 5;
+	private static final long WITHDRAWAL_CONFIRMATION_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(3);
 
 	enum Phase
 	{
@@ -19,12 +20,42 @@ final class QuickWithdrawState
 
 	private int withdrawalLockedUntilTick;
 	private boolean isWaitingForTileUpdate;
-	final Set<Integer> bankItemIdsWithWithdrawAllClicks = new HashSet<>();
+	private final Set<Integer> bankItemIdsWithWithdrawAllClicks = new HashSet<>();
 	private Phase currentWithdrawalPhase = Phase.GEAR;
 	private long equipCooldownEndsAtNanos;
 	private final Map<Integer, ExpectedWithdrawal> pendingWithdrawals = new LinkedHashMap<>();
-	boolean waitingForDeposit;
-	boolean capacityNoticeShown;
+	private boolean isWaitingForDeposit;
+	private boolean hasShownInventoryFullNotice;
+
+	boolean isWaitingForDeposit()
+	{
+		return isWaitingForDeposit;
+	}
+
+	void startWaitingForDeposit()
+	{
+		isWaitingForDeposit = true;
+	}
+
+	void finishWaitingForDeposit()
+	{
+		isWaitingForDeposit = false;
+	}
+
+	boolean hasShownInventoryFullNotice()
+	{
+		return hasShownInventoryFullNotice;
+	}
+
+	void markInventoryFullNoticeShown()
+	{
+		hasShownInventoryFullNotice = true;
+	}
+
+	void resetInventoryFullNotice()
+	{
+		hasShownInventoryFullNotice = false;
+	}
 
 	boolean isInGearPhase()
 	{
@@ -105,23 +136,28 @@ final class QuickWithdrawState
 		withdrawalLockedUntilTick = currentTick + UNKNOWN_AMOUNT_RETRY_TICKS;
 	}
 
+	Set<Integer> getBankItemIdsWithWithdrawAllClicks()
+	{
+		return Set.copyOf(bankItemIdsWithWithdrawAllClicks);
+	}
+
 	void markWithdrawAllClicked(int bankItemId)
 	{
 		// The bank can report the old stack until the withdrawal arrives.
 		bankItemIdsWithWithdrawAllClicks.add(bankItemId);
 	}
 
-	void recordWithdrawal(int withdrawalItemId, int quantity, int observed, boolean stackable, int freeSlots)
+	void recordWithdrawal(int withdrawalItemId, int withdrawalQuantity, int currentlyHeldQuantity, boolean isStackable, int freeInventorySlots)
 	{
 		final ExpectedWithdrawal previous = pendingWithdrawals.get(withdrawalItemId);
 		if (previous != null)
 		{
-			previous.confirm(observed);
+			previous.confirmReceivedQuantity(currentlyHeldQuantity);
 		}
-		final ExpectedWithdrawal pending = new ExpectedWithdrawal(observed, quantity + (previous == null ? 0 : previous.quantity));
-		pending.stackable = stackable;
-		pending.reservedSlots = stackable ? 1 : Math.min(pending.quantity, freeSlots);
-		pending.gear = currentWithdrawalPhase == Phase.GEAR;
+		final int pendingQuantity = withdrawalQuantity + (previous == null ? 0 : previous.pendingQuantity);
+		final int reservedSlots = isStackable ? 1 : Math.min(pendingQuantity, freeInventorySlots);
+		final ExpectedWithdrawal pending = new ExpectedWithdrawal(currentlyHeldQuantity, pendingQuantity, isStackable,
+			reservedSlots, isInGearPhase());
 		pendingWithdrawals.put(withdrawalItemId, pending);
 	}
 
@@ -135,59 +171,69 @@ final class QuickWithdrawState
 		for (Map.Entry<Integer, ExpectedWithdrawal> entry : pendingWithdrawals.entrySet())
 		{
 			final ExpectedWithdrawal pending = entry.getValue();
-			space.reserve(entry.getKey(), pending.stackable, pending.reservedSlots);
+			space.reserve(entry.getKey(), pending.isStackable, pending.reservedSlots);
 		}
 	}
 
-	void applyOptimisticWithdrawals(Map<Integer, Integer> inventory, Map<Integer, Integer> equipment,
-		IntUnaryOperator canonicalize)
+	void applyOptimisticWithdrawalsToInventoryCounts(Map<Integer, Integer> inventoryCounts, Map<Integer, Integer> equipmentCounts,
+		IntUnaryOperator canonicalizeItemId)
 	{
 		pendingWithdrawals.entrySet().removeIf(entry ->
 		{
 			final int withdrawalItemId = entry.getKey();
-			final ExpectedWithdrawal withdrawal = entry.getValue();
-			final int observed = inventory.getOrDefault(withdrawalItemId, 0) + equipment.getOrDefault(withdrawalItemId, 0);
-			withdrawal.confirm(observed);
-			if (withdrawal.quantity == 0)
+			final ExpectedWithdrawal pendingWithdrawal = entry.getValue();
+			final int currentlyHeldQuantity = inventoryCounts.getOrDefault(withdrawalItemId, 0) + equipmentCounts.getOrDefault(withdrawalItemId, 0);
+			pendingWithdrawal.confirmReceivedQuantity(currentlyHeldQuantity);
+			if (pendingWithdrawal.pendingQuantity == 0)
 			{
 				return true;
 			}
-			if (System.nanoTime() - withdrawal.clickedAt >= TimeUnit.SECONDS.toNanos(3))
+			if (System.nanoTime() - pendingWithdrawal.clickedAtNanos >= WITHDRAWAL_CONFIRMATION_TIMEOUT_NANOS)
 			{
-				if (withdrawal.gear)
-				{
-					returnToGearPhase();
-					equipCooldownEndsAtNanos = 0;
-				}
-				bankItemIdsWithWithdrawAllClicks.removeIf(bankId -> canonicalize.applyAsInt(bankId) == withdrawalItemId);
+				resetAfterWithdrawalTimeout(withdrawalItemId, pendingWithdrawal, canonicalizeItemId);
 				return true;
 			}
-			inventory.merge(withdrawalItemId, withdrawal.quantity, Integer::sum);
+			inventoryCounts.merge(withdrawalItemId, pendingWithdrawal.pendingQuantity, Integer::sum);
 			return false;
 		});
 	}
 
+	private void resetAfterWithdrawalTimeout(int withdrawalItemId, ExpectedWithdrawal pendingWithdrawal,
+		IntUnaryOperator canonicalizeItemId)
+	{
+		if (pendingWithdrawal.isGearWithdrawal)
+		{
+			returnToGearPhase();
+			equipCooldownEndsAtNanos = 0;
+		}
+		bankItemIdsWithWithdrawAllClicks.removeIf(bankItemId -> canonicalizeItemId.applyAsInt(bankItemId) == withdrawalItemId);
+	}
+
 	static final class ExpectedWithdrawal
 	{
-		private int observed;
-		int quantity;
-		boolean stackable;
+		private int previouslyHeldQuantity;
+		int pendingQuantity;
+		final boolean isStackable;
 		int reservedSlots;
-		boolean gear;
-		long clickedAt = System.nanoTime();
+		final boolean isGearWithdrawal;
+		final long clickedAtNanos = System.nanoTime();
 
-		ExpectedWithdrawal(int observed, int quantity)
+		ExpectedWithdrawal(int previouslyHeldQuantity, int pendingQuantity, boolean isStackable,
+			int reservedSlots, boolean isGearWithdrawal)
 		{
-			this.observed = observed;
-			this.quantity = quantity;
+			this.previouslyHeldQuantity = previouslyHeldQuantity;
+			this.pendingQuantity = pendingQuantity;
+			this.isStackable = isStackable;
+			this.reservedSlots = reservedSlots;
+			this.isGearWithdrawal = isGearWithdrawal;
 		}
 
-		void confirm(int held)
+		void confirmReceivedQuantity(int currentlyHeldQuantity)
 		{
-			final int received = Math.max(0, held - observed);
-			quantity = Math.max(0, quantity - received);
+			final int received = Math.max(0, currentlyHeldQuantity - previouslyHeldQuantity);
+			pendingQuantity = Math.max(0, pendingQuantity - received);
 			reservedSlots = Math.max(0, reservedSlots - received);
-			observed = held;
+			previouslyHeldQuantity = currentlyHeldQuantity;
 		}
 	}
 

@@ -3,7 +3,10 @@ package com.quickwithdraw;
 import com.quickwithdraw.QuickWithdrawOverlay.InventorySetup;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import net.runelite.api.Item;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.api.widgets.Widget;
@@ -154,6 +157,30 @@ public class QuickWithdrawPluginTest
 	}
 
 	@Test
+	public void missingGearCheckLeavesCountsUnchanged()
+	{
+		List<QuickWithdrawItem> gear = List.of(new QuickWithdrawItem(10, false), new QuickWithdrawItem(20, false));
+		Map<Integer, Integer> inventoryCounts = new HashMap<>(Map.of(10, 1));
+		Map<Integer, Integer> equipmentCounts = new HashMap<>();
+
+		assertTrue(QuickWithdrawOverlay.hasMissingGear(gear, inventoryCounts, equipmentCounts));
+		assertEquals(Map.of(10, 1), inventoryCounts);
+		assertTrue(equipmentCounts.isEmpty());
+	}
+
+	@Test
+	public void carriedGearIsReservedBeforeInventoryWithdrawal()
+	{
+		List<QuickWithdrawItem> gear = List.of(new QuickWithdrawItem(10, false));
+		Map<Integer, Integer> inventoryCounts = new HashMap<>(Map.of(10, 1));
+		Map<Integer, Integer> equipmentCounts = new HashMap<>();
+
+		assertFalse(QuickWithdrawOverlay.hasMissingGear(gear, inventoryCounts, equipmentCounts));
+		QuickWithdrawOverlay.reserveGearBeforeInventoryWithdrawal(gear, inventoryCounts, equipmentCounts);
+		assertEquals(Integer.valueOf(0), inventoryCounts.get(10));
+	}
+
+	@Test
 	public void blocksWithdrawalsDuringCooldownAndTileUpdates()
 	{
 		QuickWithdrawState state = new QuickWithdrawState();
@@ -187,17 +214,33 @@ public class QuickWithdrawPluginTest
 	}
 
 	@Test
+	public void pendingWithdrawalsAreProjectedUntilConfirmed()
+	{
+		QuickWithdrawState state = new QuickWithdrawState();
+		state.recordWithdrawal(100, 5, 10, false, 18);
+
+		Map<Integer, Integer> inventoryCounts = new HashMap<>(Map.of(100, 12));
+		state.applyOptimisticWithdrawalsToInventoryCounts(inventoryCounts, Map.of(), id -> id);
+		assertEquals(Integer.valueOf(15), inventoryCounts.get(100));
+		assertEquals(Set.of(100), state.getPendingWithdrawalItemIds());
+
+		inventoryCounts = new HashMap<>(Map.of(100, 15));
+		state.applyOptimisticWithdrawalsToInventoryCounts(inventoryCounts, Map.of(), id -> id);
+		assertEquals(Integer.valueOf(15), inventoryCounts.get(100));
+		assertTrue(state.getPendingWithdrawalItemIds().isEmpty());
+	}
+
+	@Test
 	public void pendingWithdrawalConfirmsOnlyReceivedQuantity()
 	{
-		QuickWithdrawState.ExpectedWithdrawal pending = new QuickWithdrawState.ExpectedWithdrawal(10, 5);
-		pending.reservedSlots = 5;
-		pending.confirm(12);
-		assertEquals(3, pending.quantity);
+		QuickWithdrawState.ExpectedWithdrawal pending = new QuickWithdrawState.ExpectedWithdrawal(10, 5, false, 5, false);
+		pending.confirmReceivedQuantity(12);
+		assertEquals(3, pending.pendingQuantity);
 		assertEquals(3, pending.reservedSlots);
-		pending.confirm(12);
-		assertEquals(3, pending.quantity);
-		pending.confirm(15);
-		assertEquals(0, pending.quantity);
+		pending.confirmReceivedQuantity(12);
+		assertEquals(3, pending.pendingQuantity);
+		pending.confirmReceivedQuantity(15);
+		assertEquals(0, pending.pendingQuantity);
 	}
 
 	@Test

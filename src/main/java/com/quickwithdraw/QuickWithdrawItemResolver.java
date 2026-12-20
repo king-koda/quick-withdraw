@@ -128,7 +128,7 @@ final class QuickWithdrawItemResolver
 		}
 	}
 
-	NextItem findNextItemToWithdraw(List<QuickWithdrawItem> requestedItems,
+	CurrentItemToWithdraw findNextItemToWithdraw(List<QuickWithdrawItem> requestedItems,
 		Map<Integer, Integer> inventory, Map<Integer, Integer> equippedGear, Item[] bankItems,
 		Set<Integer> bankItemIdsWithWithdrawAllClicks, ItemManager itemManager)
 	{
@@ -140,7 +140,7 @@ final class QuickWithdrawItemResolver
 				continue;
 			}
 			final int requestedId = requestedItem.getId();
-			NextItem fuzzyMatch = null;
+			CurrentItemToWithdraw fuzzyMatch = null;
 			for (Item bankItem : bankItems)
 			{
 				if (bankItem == null || bankItem.getId() <= 0 || bankItem.getQuantity() <= 0
@@ -156,11 +156,11 @@ final class QuickWithdrawItemResolver
 					{
 						if (bankItemId == requestedId)
 						{
-							return new NextItem(requestedId, bankItem, itemQuantityStillMissing, false, false, false, "");
+							return new CurrentItemToWithdraw(requestedId, bankItem, itemQuantityStillMissing, false, false, false, "");
 						}
 						if (bankItemId == requestedItem.getPreferredCandidateId() || fuzzyMatch == null)
 						{
-							fuzzyMatch = new NextItem(requestedId, bankItem, itemQuantityStillMissing, true, false, false, "");
+							fuzzyMatch = new CurrentItemToWithdraw(requestedId, bankItem, itemQuantityStillMissing, true, false, false, "");
 						}
 					}
 				}
@@ -172,7 +172,7 @@ final class QuickWithdrawItemResolver
 				{
 					final String warning = "Using " + itemManager.getItemComposition(chosenId).getName()
 						+ " instead of " + itemManager.getItemComposition(requestedId).getName() + ".";
-					return new NextItem(requestedId, fuzzyMatch.bankItem, itemQuantityStillMissing, true, true, false, warning);
+					return new CurrentItemToWithdraw(requestedId, fuzzyMatch.bankItem, itemQuantityStillMissing, true, true, false, warning);
 				}
 				return fuzzyMatch;
 			}
@@ -180,7 +180,7 @@ final class QuickWithdrawItemResolver
 			{
 				if (requestedItem.matches(itemManager.canonicalize(bankItemId)))
 				{
-					return new NextItem(requestedId, new Item(bankItemId, 0), itemQuantityStillMissing, false, false, false, "");
+					return new CurrentItemToWithdraw(requestedId, new Item(bankItemId, 0), itemQuantityStillMissing, false, false, false, "");
 				}
 			}
 			for (Item bankItem : bankItems)
@@ -192,17 +192,17 @@ final class QuickWithdrawItemResolver
 					final String warning = "Required " + itemManager.getItemComposition(requestedId).getName()
 						+ "; available " + itemManager.getItemComposition(bankItem.getId()).getName()
 						+ ". Enable Allow different potion doses, decant, or obtain the required dose.";
-					return new NextItem(requestedId, new Item(requestedId, 0), itemQuantityStillMissing, false, false, true, warning);
+					return new CurrentItemToWithdraw(requestedId, new Item(requestedId, 0), itemQuantityStillMissing, false, false, true, warning);
 				}
 			}
 			final String warning = "Missing " + itemManager.getItemComposition(requestedId).getName()
 				+ ". Check the bank or potion storage.";
-			return new NextItem(requestedId, new Item(requestedId, 0), itemQuantityStillMissing, false, false, false, warning);
+			return new CurrentItemToWithdraw(requestedId, new Item(requestedId, 0), itemQuantityStillMissing, false, false, false, warning);
 		}
 		return null;
 	}
 
-	static final class NextItem
+	static final class CurrentItemToWithdraw
 	{
 		final int requestedItemId;
 		final Item bankItem;
@@ -212,7 +212,7 @@ final class QuickWithdrawItemResolver
 		final boolean isMismatchedDose;
 		final String warning;
 
-		NextItem(int requestedItemId, Item bankItem, int quantityNeeded, boolean isVariant,
+		CurrentItemToWithdraw(int requestedItemId, Item bankItem, int quantityNeeded, boolean isVariant,
 			boolean isDifferentDose, boolean isMismatchedDose, String warning)
 		{
 			this.requestedItemId = requestedItemId;
